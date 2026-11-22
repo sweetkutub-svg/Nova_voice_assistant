@@ -1547,6 +1547,7 @@ void main(){
       const FOCUS_URL = STREAM_URL.replace('/stream', '/focus');
       const wakeBtn = $('wake-btn');
       let wakeMode = false, awake = true, busy = false, sleepTimer = null, restartTimer = null, busySince = 0;
+      let recStart = 0, gotResult = false, lastErr = '', userStopped = false, quickRetries = 0;
       function setBusy(v) { busy = v; busySince = v ? Date.now() : 0 }
 
       function focusNova() {
@@ -1586,6 +1587,7 @@ void main(){
       }
       function stopRecognizer() {
         clearTimeout(restartTimer);
+        userStopped = true;
         if (recognizer && recognizing) { try { recognizer.stop() } catch (e) { } }
       }
       function startRecognizer() {
@@ -1684,17 +1686,19 @@ void main(){
 
         recognizer.onstart = () => {
           recognizing = true;
+          recStart = Date.now(); gotResult = false; lastErr = ''; userStopped = false;
           micBtn.classList.add('active');
           micBtn.setAttribute('aria-label', 'Stop listening');
           if (wakeMode && !awake) { setState('idle'); showCaption() }
           else { setState('listening'); showCaption() }
-          startMic();
+          setTimeout(startMic, 600);       // orb ka level-meter: recognizer ke saath mic ek saath na uthe (kuch Chrome me session abort hota hai)
         };
         recognizer.onresult = e => {
           for (let i = e.resultIndex; i < e.results.length; i++) {
             if (!e.results[i].isFinal) continue;
             const said = e.results[i][0].transcript.trim();
             if (!said || busy) continue;
+            gotResult = true; quickRetries = 0;
             if (wakeMode && !awake) {
               const w = said.match(WAKE_RX);
               if (!w) continue;                       // soye hue ho: wake word ke bina sab ignore
@@ -1707,6 +1711,7 @@ void main(){
           }
         };
         recognizer.onerror = e => {
+          lastErr = e.error;
           if (e.error === 'no-speech') {
             if (!wakeMode) { convoActive = false; setState('idle'); idleCaption() }
           } else if (e.error === 'aborted') {
@@ -1744,6 +1749,16 @@ void main(){
             stopMic();
             idleCaption();
             if (state === 'listening') setState('idle');
+          } else if (!wakeMode && !busy && !gotResult && !userStopped) {
+            /* Bina kuch sune session khatam ho gaya (error bhi nahi aaya). Pehle UI "Listening" pe atak jaata tha. */
+            if (Date.now() - recStart < 1500 && quickRetries < 1) {
+              quickRetries++;                               // turant band hua: ek baar dobara koshish
+              clearTimeout(restartTimer); restartTimer = setTimeout(startRecognizer, 350);
+            } else {
+              quickRetries = 0; convoActive = false; stopMic(); setState('idle');
+              micCaption.textContent = lastErr ? ('Mic stopped: ' + lastErr + '. Tap the mic to try again')
+                                              : "Didn't catch anything. Tap the mic and speak";
+            }
           }
         };
         wakeBtn.addEventListener('click', () => { getCtx(); setWakeMode(!wakeMode) });
@@ -1767,10 +1782,10 @@ void main(){
         }
         if (recognizing) {                               // chal raha hai -> band
           if (wakeMode) { setWakeMode(false); return }
-          convoActive = false;
+          convoActive = false; userStopped = true;
           recognizer.stop();
         } else {                                         // band hai -> abhi sunna shuru (Hey Nova on ho tab bhi)
-          setBusy(false); awake = true; convoActive = true;
+          setBusy(false); awake = true; convoActive = true; quickRetries = 0;
           if (wakeMode) armSleepTimer();
           try { recognizer.continuous = wakeMode; recognizer.start() } catch (e) {
             clearTimeout(restartTimer); restartTimer = setTimeout(startRecognizer, 400);

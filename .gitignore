@@ -27,3 +27,6 @@ generated_sites/
 .idea/
 .DS_Store
 Thumbs.db
+
+stt_samples/
+stt_results.csv
