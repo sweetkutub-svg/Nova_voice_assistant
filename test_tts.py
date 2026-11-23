@@ -116,3 +116,113 @@ def test_generate_audio_cleans_before_speaking(monkeypatch):
     tts._generate_audio(USER_REPLY)
     joined = " ".join(spoken)
     assert "http" not in joined and "😊" not in joined and "*" not in joined
+
+
+# ============================================================
+# Hindi + English mix: har hissa apni voice me
+# ============================================================
+def test_split_by_script_separates_hindi_and_english():
+    assert tts._split_by_script("मेरा नाम Jarvis है।") == [("hi", "मेरा नाम"), ("en", "Jarvis"), ("hi", "है।")]
+    assert tts._split_by_script("Hello there friend") == [("en", "Hello there friend")]
+    assert tts._split_by_script("आप कैसे हैं?") == [("hi", "आप कैसे हैं?")]
+    # numbers / punctuation pichle shabd ki script le lete hain
+    assert tts._split_by_script("मेरे 5 दोस्त हैं") == [("hi", "मेरे 5 दोस्त हैं")]
+    assert tts._split_by_script("Python में 3 loops हैं") == [("en", "Python"), ("hi", "में 3"), ("en", "loops"), ("hi", "हैं")]
+
+
+def test_mixed_text_uses_matching_voice_for_each_part_in_order(monkeypatch):
+    used = []
+
+    def fake_piper(seg):
+        used.append(("hi" if tts._is_devanagari(seg) else "en", seg))
+        return _wav(500, rate=22050), "wav"
+    monkeypatch.setattr(tts, "_generate_piper_bytes", fake_piper)
+    data, fmt = tts._generate_piper_chunked("मेरा नाम Jarvis है। My name is Nova और मैं आपकी मदद करूँगा।")
+    assert fmt == "wav"
+    voices = [v for v, _ in used]
+    assert voices == ["hi", "en", "hi", "en", "hi"]
+    assert used[1][1] == "Jarvis" and used[3][1] == "My name is Nova"
+    with wave.open(io.BytesIO(data)) as w:
+        assert w.getnframes() == 500 * len(used)             # sab hisse ek hi awaaz me, kuch gira nahi
+
+
+def test_pure_english_or_pure_hindi_text_is_single_call(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tts, "_generate_piper_bytes", lambda p: (calls.append(p), (_wav(10), "wav"))[1])
+    tts._generate_piper_chunked("Just plain English here.")
+    tts._generate_piper_chunked("सिर्फ हिंदी वाक्य।")
+    assert calls == ["Just plain English here.", "सिर्फ हिंदी वाक्य।"]
+
+
+def test_symbol_only_segments_are_not_sent_to_piper(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tts, "_generate_piper_bytes", lambda p: (calls.append(p), (_wav(10), "wav"))[1])
+    tts._generate_piper_mixed("... नमस्ते Nova")
+    assert calls == ["नमस्ते", "Nova"]                      # shuru ka "..." Piper ko nahi gaya (wo khali audio par error deta hai)
+
+
+def test_one_failed_segment_is_skipped_but_rest_still_speaks(monkeypatch):
+    def flaky(seg):
+        if seg == "Jarvis":
+            raise RuntimeError("boom")
+        return _wav(100), "wav"
+    monkeypatch.setattr(tts, "_generate_piper_bytes", flaky)
+    data, _ = tts._generate_piper_mixed("मेरा नाम Jarvis है।")
+    with wave.open(io.BytesIO(data)) as w:
+        assert w.getnframes() == 200
+    monkeypatch.setattr(tts, "_generate_piper_bytes", lambda s: (_ for _ in ()).throw(RuntimeError("all fail")))
+    with pytest.raises(RuntimeError):
+        tts._generate_piper_mixed("मेरा नाम Jarvis है।")
+
+
+def test_join_wavs_resamples_if_voices_have_different_rates():
+    pytest.importorskip("audioop")                          # Python 3.13+ me audioop nahi hota
+    out = tts._join_wavs([_wav(2205, rate=22050), _wav(1600, rate=16000)])
+    with wave.open(io.BytesIO(out)) as w:
+        assert w.getframerate() == 22050 and abs(w.getnframes() - (2205 + 2200)) < 20
+
+
+def test_full_pipeline_with_mixed_reply_cleans_then_speaks_each_language(monkeypatch):
+    spoken = []
+    monkeypatch.setattr(tts, "_generate_piper_bytes", lambda p: (spoken.append(p), (_wav(50), "wav"))[1])
+    tts._generate_audio("**मेरा नाम** Nova है 😊 देखो [link](https://x.com) ठीक है।")
+    assert spoken == ["मेरा नाम", "Nova", "है देखो", "link", "ठीक है।"]
+    assert all("http" not in s and "😊" not in s and "*" not in s for s in spoken)
+
+
+def test_split_by_script_bn_separates_bengali_hindi_english():
+    segs = tts._split_by_script_bn("আমি Nova হই। मेरा नाम ठीक")
+    assert [l for l, _ in segs] == ["bn", "en", "bn", "hi"]
+
+
+def test_bengali_text_uses_edge_voices_per_language(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tts, "_edge_tts_bytes", lambda t, v: (calls.append((t, v)), b"MP3")[1])
+    monkeypatch.setattr(tts, "_generate_piper_chunked", lambda t: pytest.fail("Bengali Piper se nahi bolna chahiye"))
+    data, fmt = tts._generate_audio("আমি Nova, তোমার সহকারী।")
+    assert fmt == "mp3" and data == b"MP3" * 3
+    assert calls[0][1] in tts.BN_VOICES and calls[1] == ("Nova,", tts.EN_EDGE_VOICE) and calls[2][1] in tts.BN_VOICES
+
+
+def test_bengali_falls_back_to_second_voice_then_gtts(monkeypatch):
+    def flaky(t, v):
+        if v == tts.BN_VOICES[0]:
+            raise RuntimeError("voice nahi mili")
+        return b"OK"
+    monkeypatch.setattr(tts, "_edge_tts_bytes", flaky)
+    assert tts._generate_audio("আমি ভালো আছি")[0] == b"OK"
+
+    monkeypatch.setattr(tts, "_edge_tts_bytes", lambda t, v: (_ for _ in ()).throw(RuntimeError("offline")))
+    monkeypatch.setattr(tts, "_generate_bengali_gtts", lambda t: (b"G", "mp3"))
+    assert tts._generate_audio("আমি ভালো আছি") == (b"G", "mp3")
+
+
+def test_english_text_never_goes_to_bengali_path(monkeypatch):
+    monkeypatch.setattr(tts, "_generate_bengali", lambda t: pytest.fail("galat path"))
+    monkeypatch.setattr(tts, "_generate_piper_bytes", lambda p: (_wav(50), "wav"))
+    assert tts._generate_audio("Hello there")[1] == "wav"
+
+
+if __name__ == "__main__":
+    # `python test_tts.py` se seedha chalane par bhi result dikhe
+    sys.exit(pytest.main([__file__, "-v"]))

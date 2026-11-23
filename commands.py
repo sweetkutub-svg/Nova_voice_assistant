@@ -1261,6 +1261,11 @@ HELP_REPLY = ("I can open apps and websites, play songs, search the web, and tel
               "Try saying: open calculator, play Kalank, or weather in Kolkata.")
 
 
+HELP_REPLY_BN = ("আমি অ্যাপ আর ওয়েবসাইট খুলতে পারি, গান বাজাতে পারি, ওয়েবে সার্চ করতে পারি, আর সময়, তারিখ ও আবহাওয়া বলতে পারি। "
+                 "স্ক্রিনশট আর ছবি তুলতে পারি, নোটপ্যাডে লিখতে পারি, ওয়েবসাইট বানাতে পারি, আর ভলিউম, গান, ট্যাব ও উইন্ডো চালাতে পারি। "
+                 "তোমার সাথে গল্পও করতে পারি। বলে দেখো: ক্যালকুলেটর খোলো, বা কলকাতার আবহাওয়া কেমন।")
+
+
 @command("help",
          r"^\s*(?:"
          r"what\s+(?:all\s+)?(?:can|could)\s+(?:you|u)\s+do(?:\s+for\s+me)?"
@@ -1270,11 +1275,14 @@ HELP_REPLY = ("I can open apps and websites, play songs, search the web, and tel
          r"|(?:your\s+)?(?:commands|features|capabilities)(?:\s+list)?"
          r"|help(?:\s+me)?|show\s+help"
          r"|(?:(?:tum|tu|aap)\s+)?(?:kya(?:\s+kya)?|kaun\s*kaun\s*se\s+kaam|kya\s+kaam)\s+kar\s*(?:sakte|sakti|lete|leti|paate|paati|skte)\s*(?:ho|hain|hai)?"
+         r"|(?:tumi\s+)?ki\s+ki\s+korte\s+par(?:o|be|ba)"
          r"|(?:tumhare|aapke|tere|apne)\s+(?:commands?|features?|kaam|abilities)(?:\s+(?:kya|kaun\s*se)?\s*(?:hain|hai|batao|bata|dikhao))?"
          r"|(?:commands?|features?)\s+(?:batao|bata|dikhao|list)"
          r")\s*[?.!]?\s*$",
          usage="what can you do   (when the user asks what you can do / your commands / features)")
 def help_command(m):
+    if re.search(r"[\u0980-\u09FF]|\bkorte\b", m.string):          # Bengali me poocha -> Bengali me jawab
+        return HELP_REPLY_BN
     return HELP_REPLY
 
 

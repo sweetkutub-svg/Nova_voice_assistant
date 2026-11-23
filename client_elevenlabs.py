@@ -301,13 +301,17 @@ def _split_for_tts(text, limit=None):
 
 
 def _join_wavs(parts):
-    """Same format ke kai wav bytes ko ek wav me jodta hai."""
+    """Kai wav bytes ko ek wav me jodta hai. Sample rate alag ho (Hindi/English voice) to pehle wale par laata hai."""
     frames, params = [], None
     for data in parts:
         with wave.open(io.BytesIO(data), "rb") as w:
+            fr = w.readframes(w.getnframes())
             if params is None:
                 params = w.getparams()
-            frames.append(w.readframes(w.getnframes()))
+            elif w.getframerate() != params.framerate:
+                import audioop                      # sirf tab, jab voices ka rate alag ho (Python <= 3.12)
+                fr = audioop.ratecv(fr, w.getsampwidth(), w.getnchannels(), w.getframerate(), params.framerate, None)[0]
+            frames.append(fr)
     out = io.BytesIO()
     with wave.open(out, "wb") as w:
         w.setparams(params)
@@ -315,18 +319,151 @@ def _join_wavs(parts):
     return out.getvalue()
 
 
+def _split_by_script(text):
+    """
+    Hindi (Devanagari) aur English ko alag alag tukdon me baantta hai: [("hi", "मेरा नाम"), ("en", "Jarvis"), ("hi", "है।")].
+    Har shabd ki script dekhte hain; sirf punctuation/numbers pichle shabd ki script le lete hain.
+    Pehle poora text ek hi voice me padha jaata tha: Hindi character hote hi English shabd bhi Hindi voice me
+    (galat uchcharan), ya English text me Hindi shabd English voice me (garbled).
+    """
+    segments = []
+    last = None
+    for word in text.split():
+        if _is_devanagari(word):
+            lang = "hi"
+        elif re.search(r"[A-Za-z]", word):
+            lang = "en"
+        else:
+            lang = last or "en"                       # "123", "—", "?" -> pichle shabd ke saath
+        if segments and segments[-1][0] == lang:
+            segments[-1][1].append(word)
+        else:
+            segments.append((lang, [word]))
+        last = lang
+    return [(lang, " ".join(words)) for lang, words in segments]
+
+
+def _generate_piper_mixed(piece):
+    """Ek chhota tukda: script ke hisaab se Hindi/English voice me bolwao aur jod do."""
+    segments = [(l, t) for l, t in _split_by_script(piece) if re.search(r"\w", t)]
+    if len(segments) <= 1:
+        return _generate_piper_bytes(piece)
+    parts = []
+    for _lang, seg in segments:
+        try:
+            data, fmt = _generate_piper_bytes(seg)       # ye khud sahi voice chunta hai (monolingual tukda)
+        except Exception as e:
+            print(f"TTS: ek tukda skip ({seg[:20]!r}): {e}")
+            continue
+        if fmt != "wav":
+            return _generate_piper_bytes(piece)
+        parts.append(data)
+    if not parts:
+        raise RuntimeError("Piper: koi bhi tukda nahi ban paya")
+    return _join_wavs(parts), "wav"
+
+
 def _generate_piper_chunked(text):
-    """Piper: lamba text ho to chhote tukdon me banao aur jod do (ek jaisi speed, saaf awaaz)."""
+    """Piper: lamba text chhote tukdon me, har tukda script ke hisaab se sahi voice me; sab jod ke ek wav."""
     pieces = _split_for_tts(text)
     if len(pieces) <= 1:
-        return _generate_piper_bytes(text)
+        return _generate_piper_mixed(text)
     parts = []
     for piece in pieces:
-        data, fmt = _generate_piper_bytes(piece)
+        data, fmt = _generate_piper_mixed(piece)
         if fmt != "wav":
             return _generate_piper_bytes(text)
         parts.append(data)
     return _join_wavs(parts), "wav"
+
+
+# ---------------------------------------------------------------------------
+# Bengali (Piper me Bengali voice nahi hai) -> edge-tts (neural, online), fallback gTTS "bn"
+# ---------------------------------------------------------------------------
+BN_VOICES = [v.strip() for v in os.environ.get("BN_VOICE", "bn-IN-TanishaaNeural,bn-BD-NabanitaNeural").split(",") if v.strip()]
+EN_EDGE_VOICE = os.environ.get("EDGE_EN_VOICE", "en-IN-NeerjaNeural")
+HI_EDGE_VOICE = os.environ.get("EDGE_HI_VOICE", "hi-IN-SwaraNeural")
+BN_TIMEOUT_SECONDS = 12
+
+
+def _is_bengali(text):
+    """Text me Bengali script (\u0980-\u09FF) hai ya nahi."""
+    return any("\u0980" <= ch <= "\u09FF" for ch in text)
+
+
+def _edge_tts_bytes(text, voice):
+    """edge-tts se mp3 bytes (async library ko worker thread me chalata hai). Monkeypatch-friendly."""
+    import asyncio
+    import edge_tts
+
+    async def _run():
+        out = bytearray()
+        async for chunk in edge_tts.Communicate(text, voice).stream():
+            if chunk.get("type") == "audio":
+                out.extend(chunk["data"])
+        return bytes(out)
+
+    return asyncio.run(_run())
+
+
+def _split_by_script_bn(text):
+    """Bengali / Hindi / English tukde: [("bn","আমি"), ("en","Nova"), ...]."""
+    segments, last = [], None
+    for word in text.split():
+        if _is_bengali(word):
+            lang = "bn"
+        elif _is_devanagari(word):
+            lang = "hi"
+        elif re.search(r"[A-Za-z]", word):
+            lang = "en"
+        else:
+            lang = last or "bn"
+        if segments and segments[-1][0] == lang:
+            segments[-1][1].append(word)
+        else:
+            segments.append((lang, [word]))
+        last = lang
+    return [(l, " ".join(w)) for l, w in segments]
+
+
+def _edge_segment(lang, seg):
+    voices = BN_VOICES if lang == "bn" else [HI_EDGE_VOICE if lang == "hi" else EN_EDGE_VOICE]
+    last_err = None
+    for voice in voices:
+        try:
+            data = _edge_tts_bytes(seg, voice)
+            if data:
+                return data
+        except Exception as e:
+            last_err = e
+    raise RuntimeError(f"edge-tts fail ({lang}): {last_err}")
+
+
+def _generate_bengali_edge(text):
+    parts = []
+    for lang, seg in _split_by_script_bn(text):
+        if not re.search(r"\w", seg):
+            continue
+        parts.append(_edge_segment(lang, seg))
+    if not parts:
+        raise RuntimeError("edge-tts: kuch nahi bana")
+    return b"".join(parts), "mp3"
+
+
+def _generate_bengali_gtts(text):
+    buf = io.BytesIO()
+    gTTS(text=text, lang="bn").write_to_fp(buf)
+    return buf.getvalue(), "mp3"
+
+
+def _generate_bengali(text):
+    """Bengali chain: edge-tts -> gTTS(bn) (dono online; ye function exception uthata hai agar dono fail)."""
+    try:
+        return _executor.submit(_generate_bengali_edge, text).result(timeout=BN_TIMEOUT_SECONDS * 2)
+    except Exception as e:
+        print(f"TTS: Bengali edge-tts failed ({e}), trying gTTS(bn)...")
+    return _executor.submit(_generate_bengali_gtts, text).result(timeout=TTS_TIMEOUT_SECONDS)
+
 
 
 def _generate_audio(text):
@@ -339,6 +476,13 @@ def _generate_audio(text):
     Returns: (audio_bytes, format) jahan format 'mp3' ya 'wav' hai.
     """
     text = _clean_text_for_speech(text)
+
+    if _is_bengali(text):
+        try:
+            return _generate_bengali(text)
+        except Exception as e:
+            print(f"TTS: Bengali voices failed ({e}), offline voice se kaam chalate hain.")
+            return _generate_offline_bytes(text)
 
     try:
         return _generate_piper_chunked(text)

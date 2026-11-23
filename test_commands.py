@@ -1044,6 +1044,9 @@ def test_close_this_window_closes_top_non_nova_window(closer):
 # "Kuch bhi bolo, kaam kare": casual Hinglish / galat suni hui baat -> sahi command (AI ke BINA, offline rules)
 # ============================================================
 OFFLINE_CASES = [
+ # Bengali (script) + Banglish
+ ("দুর্গাপুরে আবহাওয়া কেমন","weather"),("কলকাতা আবহাওয়া","weather"),("পাইথন সার্চ করো","search"),
+ ("ক্রিকেট সম্পর্কে লেখো","write note"),("কলঙ্ক বাজাও","play"),
  # (utterance, expected command name or None for chat)
  ("setting ko close karo","close app"),("setting ko band karo","close app"),("close karo","close window"),("band karo","close window"),
  ("Nova open youtube","open site"),("Innova open calculator","open app"),("hey nova what time is it","time"),
@@ -1081,6 +1084,12 @@ def test_casual_speech_maps_to_right_command_without_ai(env, utterance, expected
     env.router.reply = None                      # AI router band: sirf deterministic rules
     found = env.commands.resolve_command(utterance)
     assert (found[0].name if found else None) == expected, utterance
+
+
+def test_bengali_free_text_keeps_matras_unmangled(env):
+    env.router.reply = None
+    assert env.commands.resolve_command("পাইথন সার্চ করো")[1].group("query") == "পাইথন"
+    assert env.commands.resolve_command("ক্রিকেট সম্পর্কে লেখো")[1].group("topic") == "ক্রিকেট"
 
 
 def test_free_text_commands_prefer_ai_spelling_fix_but_work_offline(env):

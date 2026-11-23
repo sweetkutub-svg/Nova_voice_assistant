@@ -151,6 +151,14 @@ def api_stream():
 FIXED_PHRASES = {
     "wake": "Yes? Go ahead, I'm listening.",
     "sleep": "Going to sleep. Say Nova to wake me up.",
+    # Bengali / Hindi: wake-sleep + bhasha badalne ki confirmation
+    "wake_bn": "হ্যাঁ, বলো, আমি শুনছি।",
+    "sleep_bn": "ঘুমাতে যাচ্ছি। জাগাতে নোভা বলো।",
+    "wake_hi": "हाँ, बोलिए, मैं सुन रहा हूँ।",
+    "sleep_hi": "सोने जा रहा हूँ। जगाने के लिए नोवा बोलो।",
+    "lang_en": "Okay, switching to English.",
+    "lang_bn": "ঠিক আছে, এখন থেকে বাংলায় কথা বলব।",
+    "lang_hi": "ठीक है, अब हिंदी में बात करूँगा।",
 }
 _phrase_cache = {}
 

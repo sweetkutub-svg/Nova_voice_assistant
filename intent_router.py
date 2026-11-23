@@ -90,6 +90,13 @@ gaana roko -> pause music
 agla gaana lagao -> next song
 ye tab band kar do -> close tab
 screen lock kar do -> lock the screen
+ইউটিউব খোলো -> open youtube
+সেটিংস বন্ধ করো -> close settings
+এখন কটা বাজে -> what time is it
+কলকাতার আবহাওয়া কেমন -> weather in Kolkata
+আওয়াজ বাড়াও -> turn up volume
+গান থামাও -> pause music
+bondho koro calculator -> close calculator
 what is photosynthesis -> CHAT
 tum kya kya kar sakte ho -> what can you do
 tum kaise ho -> CHAT
@@ -103,14 +110,14 @@ explain how a CPU works -> CHAT"""
 import difflib
 
 WAKE_ALIASES = ("hey nova", "ok nova", "okay nova", "hi nova", "hey jarvis", "ok jarvis", "nova", "novah", "nover",
-                "innova", "noba", "jarvis", "jarvish", "jervish", "jervis", "jarwis")
+                "innova", "novo", "nowa", "nove", "no va", "noba", "jarvis", "jarvish", "jervish", "jervis", "jarwis")
 _FILLERS = re.compile(
     r"\b(?:please|plz|pls|kindly|can you|could you|would you|will you|can u|just|yaar|yar|bhai|bro|zara|jara|"
     r"thoda|thodi|na|ji|hey|hi|ok|okay|for me|mere liye|ek baar|ek bar|abhi|jaldi|zaldi|quickly|right now|"
     r"tum|aap|mujhe|mujhko|karna hai|karna|chahiye)\b")
-_AUX = r"(?:\s+(?:kar|karo|kar\s*do|kardo|kar\s*de|karde|kijiye|kariye|do|de|dena|dijiye|dijiye|jaldi|please))*"
-_OPEN_V = r"(?:khol\w*|open|start|chalu|shuru|launch|on)"
-_CLOSE_V = r"(?:band|bandh|bund|close|quit|exit|hata\w*|off)"
+_AUX = r"(?:\s+(?:koro|korun|dao|din|kar|karo|kar\s*do|kardo|kar\s*de|karde|kijiye|kariye|do|de|dena|dijiye|dijiye|jaldi|please))*"
+_OPEN_V = r"(?:khol\w*|khul\w*|open|start|chalu|shuru|launch|on)"
+_CLOSE_V = r"(?:band|bandh|bund|bondho|bondh|bandho|close|quit|exit|hata\w*|off)"
 _PLAY_V = r"(?:baja\w*|chala\w*|laga\w*|play|sun\w*)"
 _STOP_WORDS = {"i", "you", "we", "to", "is", "are", "how", "what", "why", "can", "the", "a", "an", "this", "that",
                "it", "me", "my", "do", "does", "when", "where", "who", "which", "and", "or", "of", "in", "on"}
@@ -121,7 +128,7 @@ _MUSIC = r"(?:gaana|gana|gaane|song|songs|music|track|video|sangeet)"
 
 def _tidy(text):
     t = (text or "").lower().replace("’", "'")
-    t = re.sub(r"[^\w\s'ऀ-ॿ]", " ", t)
+    t = re.sub(r"[^\w\s'ऀ-ॿঀ-৿]", " ", t)
     return re.sub(r"\s+", " ", t).strip()
 
 
@@ -146,6 +153,75 @@ def _title(s):
     return " ".join(w.capitalize() for w in s.split())
 
 
+# ============================================================
+# BENGALI (বাংলা): Bengali script me bola/likha hua command -> Hinglish/English jo upar ke rules samajhte hain
+# ("ইউটিউব খোলো" -> "youtube kholo" -> open youtube). Romanized Bengali ("bondho koro") rules me alag se judi hai.
+# ============================================================
+_BN_RE = re.compile(r"[ঀ-৿]")
+_BN_SUFFIX = r"(?:গুলো|গুলি|টা|টি|কে|ের|র|ে|য়|তে)?"
+
+BN_NAMES = {
+    "ইউটিউব": "youtube", "ক্যালকুলেটর": "calculator", "নোটপ্যাড": "notepad", "গুগল": "google",
+    "ফেসবুক": "facebook", "লিঙ্কডইন": "linkedin", "গিটহাব": "github", "জিমেইল": "gmail",
+    "ইনস্টাগ্রাম": "instagram", "ক্রোম": "chrome", "সেটিংস": "settings", "সেটিং": "settings",
+    "ক্যামেরা": "camera", "পেইন্ট": "paint", "ওয়ার্ড": "word", "এক্সেল": "excel", "পাওয়ারপয়েন্ট": "powerpoint",
+    "স্পটিফাই": "spotify", "হোয়াটসঅ্যাপ": "whatsapp", "ডিসকর্ড": "discord", "টেলিগ্রাম": "telegram",
+    "এজ": "edge", "ফাইল এক্সপ্লোরার": "file explorer", "টাস্ক ম্যানেজার": "task manager",
+    "টার্মিনাল": "terminal", "ভিএস কোড": "vs code", "কমান্ড প্রম্পট": "command prompt",
+}
+BN_CITIES = {
+    "কলকাতা": "Kolkata", "দুর্গাপুর": "Durgapur", "দিল্লি": "Delhi", "মুম্বাই": "Mumbai", "ঢাকা": "Dhaka",
+    "চেন্নাই": "Chennai", "বেঙ্গালুরু": "Bengaluru", "হায়দরাবাদ": "Hyderabad", "পুনে": "Pune",
+    "শিলিগুড়ি": "Siliguri", "হাওড়া": "Howrah", "আসানসোল": "Asansol", "চট্টগ্রাম": "Chittagong",
+}
+# (bangla, hinglish) — lambe phrase pehle
+BN_PHRASES = [
+    ("তুমি কী কী করতে পারো", "tum kya kya kar sakte ho"), ("তুমি কি কি করতে পারো", "tum kya kya kar sakte ho"),
+    ("কী কী করতে পারো", "kya kya kar sakte ho"), ("কি কি করতে পারো", "kya kya kar sakte ho"),
+    ("সব ভুলে যাও", "sab bhool jao"), ("কটা বাজে", "kitne baje"), ("কত বাজে", "kitne baje"),
+    ("চালু করে দাও", "chalu karo"), ("চালু করো", "chalu karo"), ("চালু কর", "chalu karo"), ("চালু করুন", "chalu karo"),
+    ("বন্ধ করে দাও", "band karo"), ("বন্ধ করো", "band karo"), ("বন্ধ কর", "band karo"), ("বন্ধ করুন", "band karo"),
+    ("ক্লোজ করো", "band karo"), ("খুলে দাও", "kholo"), ("খুলে দিন", "kholo"), ("বাজিয়ে দাও", "bajao"),
+    ("সার্চ করো", "search karo"), ("খুঁজে দাও", "search karo"), ("লিখে দাও", "likho"),
+    ("সম্পর্কে", "ke baare mein"), ("বিষয়ে", "ke baare mein"), ("নিয়ে", "ke baare mein"),
+    ("পরের", "agla"), ("আগের", "pichla"), ("আজকের", "aaj ka"), ("নতুন", "naya"),
+]
+BN_WORDS = {
+    "খোলো": "kholo", "খুলো": "kholo", "খোল": "kholo", "খুলুন": "kholo", "বাজাও": "bajao", "চালাও": "bajao",
+    "থামাও": "roko", "থামো": "roko", "লেখো": "likho", "লেখ": "likho", "লিখুন": "likho", "দেখাও": "dikhao",
+    "নাও": "lo", "তোলো": "lo", "তুলো": "lo", "বাড়াও": "badhao", "কমাও": "kam karo",
+    "আবহাওয়া": "mausam", "কেমন": "kaisa", "কত": "kya", "কী": "kya", "কি": "kya", "এখন": "abhi",
+    "সময়": "time", "তারিখ": "tarikh", "আওয়াজ": "awaaz", "শব্দ": "awaaz", "স্ক্রিনশট": "screenshot",
+    "ছবি": "photo", "গান": "gaana", "স্ক্রিন": "screen", "লক": "lock", "ট্যাব": "tab", "স্ক্রল": "scroll",
+    "উপরে": "upar", "নিচে": "neeche", "মিনিমাইজ": "minimize", "ম্যাক্সিমাইজ": "maximize", "নোভা": "nova",
+    "জার্ভিস": "jarvis", "ফিরে": "wapas", "এসো": "aao", "আসো": "aao", "যাও": "jao",
+}
+
+
+def has_bengali(text):
+    return bool(_BN_RE.search(text or ""))
+
+
+def bn_to_roman(text):
+    """Bengali script ko Hinglish/English me badalta hai (jo upar ke rules samajhte hain). Bina Bengali wale text ko waisa hi lauta deta hai."""
+    if not has_bengali(text):
+        return text
+    t = (text or "").lower()
+    t = re.sub(r"[।?!,;:\"“”]", " ", t)
+    for bn, city in BN_CITIES.items():
+        t = re.sub(rf"{bn}(?:ের|এর|র)\s*(?=আবহাওয়া)", f"{city.lower()} ka ", t)     # "কলকাতার আবহাওয়া" -> "kolkata ka mausam"
+        t = re.sub(rf"{bn}(?:তে|য়|ে)\s*(?=আবহাওয়া)", f"{city.lower()} me ", t)        # "দুর্গাপুরে আবহাওয়া" -> "durgapur me mausam"
+        t = re.sub(rf"{bn}\s*(?=আবহাওয়া)", f"{city.lower()} ka ", t)
+        t = re.sub(rf"{bn}(?:তে|য়|ে)?", city.lower(), t)
+    for bn, en in sorted(BN_NAMES.items(), key=lambda kv: -len(kv[0])):
+        t = re.sub(rf"{bn}{_BN_SUFFIX}", en, t)
+    for bn, hi in BN_PHRASES:
+        t = t.replace(bn, hi)
+    for bn, hi in sorted(BN_WORDS.items(), key=lambda kv: -len(kv[0])):
+        t = re.sub(rf"(?<![ঀ-৿]){bn}(?![ঀ-৿])", f" {hi} ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
 FREE_TEXT_PREFIXES = ("write about ", "play ", "search for ", "youtube search ", "weather in ", "open website ")
 VAGUE = {"kuch", "kuchh", "koi", "kuch bhi", "something", "anything", "koi bhi", "koi gaana", "koi gana"}
 
@@ -167,6 +243,9 @@ def candidates(text, apps=(), sites=()):
             out.append(c)
 
     add((text or "").strip())
+    if has_bengali(text):
+        text = bn_to_roman(text)               # Bengali script -> Hinglish; phir wahi rules
+        add(text)
     orig = _tidy(text)
     had_wake = _strip_wake(orig) != orig
     add(_strip_wake(orig))                     # sirf wake word hata ke (fillers ke bina)
@@ -182,9 +261,9 @@ def candidates(text, apps=(), sites=()):
 
     # ---- seedhe, fixed bolchaal ----
     if re.search(r"\b(?:awaaz|awaz|aawaz|volume|sound)\b", t):
-        if re.search(r"\b(?:badha\w*|up|increase|zyada|jyada|tez|unchi|louder|high|full)\b", t):
+        if re.search(r"\b(?:badha\w*|bara\w*|up|increase|zyada|jyada|tez|unchi|louder|high|full)\b", t):
             add("turn up volume")
-        elif re.search(r"\b(?:ghata\w*|kam|down|decrease|dheere|dheema|halka|low|lower)\b", t):
+        elif re.search(r"\b(?:ghata\w*|koma\w*|kam|down|decrease|dheere|dheema|halka|low|lower)\b", t):
             add("turn down volume")
         elif re.search(r"\bunmute\b|\bchalu\b", t):
             add("unmute")
@@ -192,7 +271,7 @@ def candidates(text, apps=(), sites=()):
             add("mute")
     if re.fullmatch(r"(?:mute|unmute)(?: karo| kar do)?", t):
         add(t.split()[0])
-    if re.search(r"\b(?:kitne baje|time kya|samay kya|what time|time batao|time bata|time kitna|current time|time dikha)\b", t):
+    if re.search(r"\b(?:kitne baje|koyta baje|koita baje|koto baje|time kya|samay kya|what time|time batao|time bata|time kitna|current time|time dikha)\b", t):
         add("what time is it")
     if re.search(r"\b(?:tarikh|tareekh|today s date|todays date|date batao|date kya|aaj ki date|kaun sa din|aaj kaun sa din)\b", t):
         add("what is today's date")
@@ -241,10 +320,10 @@ def candidates(text, apps=(), sites=()):
         add("resume")
 
     # ---- weather ----
-    m = re.search(r"^(?P<city>[a-z ]+?)\s+(?:me|mein|ka|ki|ke)\s+(?:aaj ka\s+|abhi ka\s+)?(?:mausam|weather)", t)
+    m = re.search(r"^(?P<city>[a-z ]+?)\s+(?:me|mein|ka|ki|ke)\s+(?:aaj ka\s+|abhi ka\s+)?(?:mausam|weather|abohawa|aabohawa)", t)
     if m and m.group("city") not in ("aaj", "abhi"):
         add(f"weather in {_title(m.group('city'))}")
-    elif re.search(r"^(?:aaj ka |abhi ka )?(?:mausam|weather)\b", t):
+    elif re.search(r"^(?:aaj ka |abhi ka )?(?:mausam|weather|abohawa|aabohawa)\b", t):
         m2 = re.search(r"\b(?:in|me|mein|ka)\s+(?P<c>[a-z ]+?)(?:\s+(?:kaisa|kya|batao|bata)\b.*)?$", t)
         add(f"weather in {_title(m2.group('c'))}" if m2 and m2.group("c") not in ("aaj", "abhi") else "weather")
 
@@ -316,7 +395,9 @@ def looks_like_command(text):
     words = text.split()
     if len(words) > MAX_WORDS:
         return False
-    tokens = set(re.findall(r"[a-zऀ-ॿ']+", text.lower()))
+    text = bn_to_roman(text)                    # Bengali script ho to Hinglish me badal ke dekho
+    words = text.split()
+    tokens = set(re.findall(r"[a-zऀ-ॿঀ-৿']+", text.lower()))
     if tokens & GATE_WORDS or tokens & EXTRA_GATE_WORDS:
         return True
     # Chhoti baat (<=4 shabd) jo sawaal / greeting nahi hai, wo aksar command hoti hai ("calculator", "chrome chalu")
