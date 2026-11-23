@@ -592,32 +592,58 @@ def resolve_command(text):
       2. nahi mila + baat command jaisi lagti hai -> AI router (casual Hinglish)
     (Command, match) ya None (matlab: normal AI baatcheet).
     """
-    found = find_command(text)
-    if found:
-        return found
-    if not intent_router.looks_like_command(text):
-        return None
-    canonical = intent_router.to_command(text, usages())
-    if not canonical:
-        return None
-    found = find_command(canonical)       # AI ka jawab verify: sirf registered command hi chalega
-    if found:
-        print(f"[smart] '{text}' -> '{canonical}'")
-    return found
+    # 1) fixed pattern aur casual Hinglish ka turant (bina AI) rewrite — app/volume/time jaise fixed commands
+    cands = intent_router.candidates(text, _APP_NAMES, SITES)
+    original = text.strip()
+    for cand in cands:
+        if cand != original and intent_router.is_free_text(cand):
+            continue                                  # naam/topic wale rewrite AI ke baad (spelling theek karne ke liye)
+        found = find_command(cand)
+        if found:
+            if cand != original:
+                print(f"[smart] '{text}' -> '{cand}'")
+            return found
+    # 2) AI router (naam/topic ki spelling bhi theek karta hai)
+    if intent_router.looks_like_command(text):
+        canonical = intent_router.to_command(text, usages())
+        found = find_command(canonical) if canonical else None
+        if found:
+            print(f"[smart] '{text}' -> '{canonical}'")
+            return found
+    # 3) AI nahi mila/band hai -> naam wale rewrite ko hi use karo (AI ke bina bhi kaam chale)
+    for cand in cands:
+        if cand != original and intent_router.is_free_text(cand):
+            found = find_command(cand)
+            if found:
+                print(f"[smart] '{text}' -> '{cand}' (offline rewrite)")
+                return found
+    return None
 
 
 def explain(text):
     """Debug: ye text kaunsa command banega? (chalata nahi)."""
-    found = find_command(text)
-    if found:
-        return f"direct match -> {found[0].name}"
+    cands = intent_router.candidates(text, _APP_NAMES, SITES)
+    original = text.strip()
+    for cand in cands:
+        if cand != original and intent_router.is_free_text(cand):
+            continue
+        found = find_command(cand)
+        if found:
+            return f"direct match -> {found[0].name}" + ("" if cand == original else f"  (rewritten: '{cand}')")
+    if intent_router.looks_like_command(text):
+        canonical = intent_router.to_command(text, usages())
+        if canonical:
+            found = find_command(canonical)
+            if found:
+                return f"smart -> '{canonical}' -> {found[0].name}"
+    for cand in cands:
+        if cand != original and intent_router.is_free_text(cand):
+            found = find_command(cand)
+            if found:
+                return f"offline rewrite -> '{cand}' -> {found[0].name}"
     if not intent_router.looks_like_command(text):
         return "normal chat (command jaisa nahi laga, AI router nahi bulaya)"
-    canonical = intent_router.to_command(text, usages())
-    if not canonical:
-        return "normal chat (router ne CHAT kaha)"
-    found = find_command(canonical)
-    return f"smart -> '{canonical}' -> {found[0].name}" if found else f"router ne '{canonical}' diya par wo koi command nahi, normal chat"
+    return "normal chat (router ne CHAT kaha ya koi command nahi mila)"
 
 
 def ack_text(cmd, m):
@@ -1003,6 +1029,7 @@ APP_ALIASES = {
 }
 _APP_NAMES = list(APPS) + list(APP_ALIASES)
 _APP_RX = "|".join(re.escape(a) for a in sorted(_APP_NAMES, key=len, reverse=True))
+intent_router.EXTRA_GATE_WORDS.update(w for n in list(_APP_NAMES) + list(SITES) for w in n.split())
 _ART = r"(?:the\s+|your\s+|my\s+)?"       # "open your setting", "close the calculator"
 
 
@@ -1225,6 +1252,32 @@ def lock_screen(m):
     return ""
 
 
+# ============================================================
+# HELP: "tum kya kya kar sakte ho" — pehle isका koi jawab nahi aata tha
+# ============================================================
+HELP_REPLY = ("I can open apps and websites, play songs, search the web, and tell you the time, date and weather. "
+              "I can take screenshots and photos, write notes in Notepad, build websites, and control the volume, "
+              "music, tabs and windows. I can also just chat with you. "
+              "Try saying: open calculator, play Kalank, or weather in Kolkata.")
+
+
+@command("help",
+         r"^\s*(?:"
+         r"what\s+(?:all\s+)?(?:can|could)\s+(?:you|u)\s+do(?:\s+for\s+me)?"
+         r"|what\s+are\s+(?:all\s+)?(?:your|the)\s+(?:commands|features|abilities|capabilities|skills)"
+         r"|what\s+(?:commands|features)\s+(?:do\s+you\s+have|can\s+you\s+(?:do|run|handle))"
+         r"|(?:list|show|tell\s+me|give\s+me)\s+(?:me\s+)?(?:all\s+)?(?:your\s+|the\s+)?(?:commands|features|abilities|capabilities)"
+         r"|(?:your\s+)?(?:commands|features|capabilities)(?:\s+list)?"
+         r"|help(?:\s+me)?|show\s+help"
+         r"|(?:(?:tum|tu|aap)\s+)?(?:kya(?:\s+kya)?|kaun\s*kaun\s*se\s+kaam|kya\s+kaam)\s+kar\s*(?:sakte|sakti|lete|leti|paate|paati|skte)\s*(?:ho|hain|hai)?"
+         r"|(?:tumhare|aapke|tere|apne)\s+(?:commands?|features?|kaam|abilities)(?:\s+(?:kya|kaun\s*se)?\s*(?:hain|hai|batao|bata|dikhao))?"
+         r"|(?:commands?|features?)\s+(?:batao|bata|dikhao|list)"
+         r")\s*[?.!]?\s*$",
+         usage="what can you do   (when the user asks what you can do / your commands / features)")
+def help_command(m):
+    return HELP_REPLY
+
+
 
 # AI router ko in commands ke "form" dikhane ke liye (naye commands apne @command me usage= dete hain)
 _USAGE = {
@@ -1247,6 +1300,23 @@ for _c in COMMANDS:
 # ============================================================
 # ENTRY POINTS  (jervish.py yahi 3 functions import karta hai)
 # ============================================================
+def _ai_stream_safe(command):
+    """AI baatcheet ka stream. Kuch bhi na aaye (khaali jawab / error) to chup rehne ke bajay saaf message bolo."""
+    got = False
+    try:
+        for chunk in ask_ai_stream(command):
+            if chunk and chunk.strip():
+                got = True
+            yield chunk
+    except Exception:
+        log.exception("ask_ai_stream failed")
+    if not got:
+        yield NO_ANSWER
+
+
+NO_ANSWER = "Sorry, I couldn't get an answer just now. Please try again."
+
+
 def processCommand(command):
     """CLI (mic) mode: command chalata hai aur reply bolta hai."""
     command = (command or "").strip()
@@ -1255,7 +1325,7 @@ def processCommand(command):
     found = resolve_command(command)
     if not found:
         # Predefined command nahi mila -> AI se baat, streaming (likhta jaata hai, bolta jaata hai)
-        speak_stream(ask_ai_stream(command))
+        speak_stream(_ai_stream_safe(command))
         return
     cmd, m = found
     ack = ack_text(cmd, m)
@@ -1290,7 +1360,12 @@ def get_text_reply(command, ai_fallback=True):
         return reply or ack_text(cmd, m) or "Done."
     if not ai_fallback:
         return None
-    return ask_ai(command)
+    try:
+        reply = ask_ai(command)
+    except Exception:
+        log.exception("ask_ai failed")
+        reply = ""
+    return reply if reply and reply.strip() else NO_ANSWER
 
 
 def get_reply_stream(command):
@@ -1300,7 +1375,7 @@ def get_reply_stream(command):
     """
     found = resolve_command(command)
     if not found:
-        yield from ask_ai_stream(command)
+        yield from _ai_stream_safe(command)
         return
     cmd, m = found
     ack = ack_text(cmd, m)

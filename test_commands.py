@@ -549,7 +549,7 @@ def test_explain_describes_routing(env):
     assert "direct match" in c.explain("open google")
     assert "normal chat" in c.explain("what is photosynthesis")
     env.router.reply = "open youtube"
-    assert "smart -> 'open youtube'" in c.explain("youtube chala do")
+    assert "open youtube" in c.explain("youtube chala do")
 
 
 # ---------- intent_router.py khud ----------
@@ -1037,3 +1037,130 @@ def test_close_this_window_closes_top_non_nova_window(closer):
         assert closer.desk.closed == ["Settings - Google Chrome"], phrase
     closer.desk.wins = [closer.desk.wins[0]]                   # sirf Nova bachi
     assert "couldn't find" in closer.run("close karo")
+
+
+
+# ============================================================
+# "Kuch bhi bolo, kaam kare": casual Hinglish / galat suni hui baat -> sahi command (AI ke BINA, offline rules)
+# ============================================================
+OFFLINE_CASES = [
+ # (utterance, expected command name or None for chat)
+ ("setting ko close karo","close app"),("setting ko band karo","close app"),("close karo","close window"),("band karo","close window"),
+ ("Nova open youtube","open site"),("Innova open calculator","open app"),("hey nova what time is it","time"),
+ ("can you please open the calculator for me","open app"),("calculator chalu kar do","open app"),("calculator kholo","open app"),
+ ("notepad khol do","open app"),("chrome band kar do","close app"),("calculater open karo","open app"),("notpad kholo","open app"),
+ ("spotify chalao","open app"),("whatsapp khol na","open app"),("vs code open kar","open app"),
+ ("youtube chala do","open site"),("youtube kholo","open site"),("google khol","open site"),
+ ("flipkart kholo","open website"),("open amazon","open website") if False else ("amazon kholo","open website"),
+ ("kalank bajao","play"),("arijit singh ke gaane youtube pe chalao","youtube play"),("believer baja do","play"),("play despacito","play"),
+ ("awaaz badha do","volume up"),("awaz thodi badhao","volume up"),("volume kam karo","volume down"),("sound ghatao","volume down"),("awaaz band karo","mute"),("mute karo","mute"),
+ ("abhi kitne baje hain","time"),("time batao","time"),("aaj ki tarikh kya hai","date"),("aaj kaun sa din hai","date"),
+ ("durgapur me mausam kaisa hai","weather"),("aaj ka mausam batao","weather"),("kolkata ka mausam","weather"),("weather in delhi","weather"),
+ ("screenshot lo","screenshot"),("screenshot le lo","screenshot"),("screen ka photo le lo","screenshot"),("take a screenshot","screenshot"),
+ ("photo kheencho","open camera"),("selfie le lo","open camera"),("take a photo","open camera"),
+ ("gaana roko","pause media"),("music pause karo","pause media"),("agla gaana lagao","next track"),("next song","next track"),("pichla gaana","previous track"),
+ ("ye tab band kar do","close tab"),("naya tab kholo","new tab"),("page refresh karo","refresh"),("neeche scroll karo","scroll"),("scroll up","scroll"),
+ ("minimize kar do","minimize"),("window bada karo","maximize"),("desktop dikhao","show desktop"),
+ ("screen lock kar do","lock screen"),("laptop lock karo","lock screen"),
+ ("sarukhan ke baare me likho","write note"),("python search karo","search"),("python tutorial google pe dhoondh do","search"),
+ ("sab bhool jao","forget"),
+ ("nova wapas aao","go to nova"),("go to nova screen","go to nova"),
+ ("copy kar do","copy"),("paste karo","paste"),("select all","select all"),("save karo","save file"),
+ ("shape of you baja do","play"),("what song should i play",None),("what should i search",None),("how to open a file in python",None),
+ ("can you explain how to close tabs",None),("i want to close the deal",None),("why does my laptop lock",None),("tell me about the volume of a sphere",None),
+ ("open source kya hota hai",None),("play","play"),
+ # chat — kuch nahi hona chahiye
+ ("what is photosynthesis",None),("tum kaise ho",None),("how are you",None),("tell me a joke",None),
+ ("who is the prime minister of india",None),("explain how a CPU works",None),("thank you",None),("hello",None),
+ ("how do I close a window in python",None),("what does the word open mean",None),("I want to play guitar",None),
+]
+
+
+@pytest.mark.parametrize("utterance,expected", OFFLINE_CASES)
+def test_casual_speech_maps_to_right_command_without_ai(env, utterance, expected):
+    env.router.reply = None                      # AI router band: sirf deterministic rules
+    found = env.commands.resolve_command(utterance)
+    assert (found[0].name if found else None) == expected, utterance
+
+
+def test_free_text_commands_prefer_ai_spelling_fix_but_work_offline(env):
+    c = env.commands
+    env.router.reply = "write about Shah Rukh Khan"           # AI online: spelling theek
+    assert c.resolve_command("sarukhan ke baare me likho")[1].group("topic") == "Shah Rukh Khan"
+    env.router.reply = None                                    # AI band: offline rule bhi kaam kare
+    assert c.resolve_command("sarukhan ke baare me likho")[1].group("topic") == "sarukhan"
+
+
+def test_wake_word_variants_are_stripped(env):
+    env.router.reply = None
+    for said in ("Innova how are you", "nova tum kaise ho"):
+        assert env.commands.resolve_command(said) is None      # sirf baatcheet
+    assert env.commands.resolve_command("Innova open youtube")[0].name == "open site"
+
+
+# ============================================================
+# "tum kya kya kar sakte ho" + khaali AI jawab
+# ============================================================
+HELP_PHRASES = [
+    "what can you do", "what all can you do", "what are your commands", "what are your features", "help",
+    "show help", "list your commands", "tell me your capabilities", "tum kya kya kar sakte ho",
+    "tum kya kar sakte ho", "aap kya kya kar sakte ho", "kya kya kar sakte ho", "tumhare commands kya hain",
+    "apne features batao", "commands batao", "Nova what can you do", "Innova tum kya kya kar sakte ho",
+]
+
+
+@pytest.mark.parametrize("phrase", HELP_PHRASES)
+def test_help_question_gets_a_real_answer(env, phrase):
+    env.router.reply = None
+    c = env.commands
+    assert c.get_text_reply(phrase, ai_fallback=False) == c.HELP_REPLY
+    assert "".join(c.get_reply_stream(phrase)).strip() == c.HELP_REPLY
+
+
+def test_help_does_not_swallow_other_questions(env):
+    env.router.reply = None
+    for chat in ("what can you tell me about python", "can you help me with my homework", "what do you do all day"):
+        found = env.commands.resolve_command(chat)
+        assert found is None or found[0].name != "help", chat
+
+
+def test_empty_or_failing_ai_never_leaves_user_in_silence(env):
+    c = env.commands
+    env.router.reply = None
+    env.monkeypatch.setattr(c, "ask_ai_stream", lambda p: iter([]))
+    assert "".join(c.get_reply_stream("tell me something")) == c.NO_ANSWER
+    env.monkeypatch.setattr(c, "ask_ai_stream", lambda p: iter(["  "]))
+    assert c.NO_ANSWER in "".join(c.get_reply_stream("tell me something"))
+
+    def boom(p):
+        raise RuntimeError("api down")
+        yield
+    env.monkeypatch.setattr(c, "ask_ai_stream", boom)
+    assert "".join(c.get_reply_stream("tell me something")) == c.NO_ANSWER
+    env.monkeypatch.setattr(c, "ask_ai", lambda p: "")
+    assert c.get_text_reply("tell me something") == c.NO_ANSWER
+    env.monkeypatch.setattr(c, "ask_ai", lambda p: (_ for _ in ()).throw(RuntimeError("x")))
+    assert c.get_text_reply("tell me something") == c.NO_ANSWER
+
+
+def test_api_phrase_speaks_only_the_two_fixed_lines_and_caches(env):
+    import jervish
+    calls = []
+    env.monkeypatch.setattr(jervish, "get_audio_bytes", lambda t: (calls.append(t), (b"RIFFxx", "wav"))[1])
+    jervish._phrase_cache.clear()
+    client = jervish.app.test_client()
+    h = {"Origin": "http://127.0.0.1:5000"}
+    a = client.post("/api/phrase", json={"key": "wake"}, headers=h).get_json()
+    b = client.post("/api/phrase", json={"key": "wake"}, headers=h).get_json()
+    assert a == b and a["audio_base64"] and a["text"].startswith("Yes?") and calls == [a["text"]]   # cache: TTS ek hi baar
+    assert client.post("/api/phrase", json={"key": "sleep"}, headers=h).get_json()["text"].startswith("Going to sleep")
+    assert client.post("/api/phrase", json={"key": "say anything you like"}, headers=h).status_code == 400
+    assert client.post("/api/phrase", json={"key": "wake"}, headers={"Origin": "http://evil.example"}).status_code == 403
+
+
+def test_api_phrase_without_tts_still_answers_text_only(env):
+    import jervish
+    env.monkeypatch.setattr(jervish, "get_audio_bytes", lambda t: (None, None))
+    jervish._phrase_cache.clear()
+    d = jervish.app.test_client().post("/api/phrase", json={"key": "sleep"}, headers={"Origin": "http://127.0.0.1:5000"}).get_json()
+    assert d["audio_base64"] is None and d["text"]

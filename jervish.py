@@ -146,6 +146,33 @@ def api_stream():
     )
 
 
+# Frontend ki fixed lines ki awaaz. Sirf yahi do lines (koi bhi text nahi), taaki ye endpoint
+# arbitrary TTS na ban jaye. Ek baar banti hai, phir memory me cache.
+FIXED_PHRASES = {
+    "wake": "Yes? Go ahead, I'm listening.",
+    "sleep": "Going to sleep. Say Nova to wake me up.",
+}
+_phrase_cache = {}
+
+
+@app.route("/api/phrase", methods=["POST"])
+def api_phrase():
+    key = (request.get_json(silent=True) or {}).get("key")
+    if key not in FIXED_PHRASES:
+        return jsonify({"error": "unknown phrase"}), 400
+    if key not in _phrase_cache:
+        try:
+            audio_bytes, audio_format = get_audio_bytes(FIXED_PHRASES[key])
+        except Exception:
+            log.exception("phrase TTS failed")
+            audio_bytes, audio_format = None, None
+        if not audio_bytes:
+            return jsonify({"text": FIXED_PHRASES[key], "audio_base64": None, "audio_format": None})
+        _phrase_cache[key] = (base64.b64encode(audio_bytes).decode("utf-8"), audio_format)
+    b64, fmt = _phrase_cache[key]
+    return jsonify({"text": FIXED_PHRASES[key], "audio_base64": b64, "audio_format": fmt})
+
+
 @app.route("/api/focus", methods=["POST"])
 def api_focus():
     """Wake word ("Nova") sunte hi frontend isse bolta hai: Nova window ko screen par aage laao."""

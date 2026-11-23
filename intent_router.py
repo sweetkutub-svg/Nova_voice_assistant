@@ -56,6 +56,11 @@ GATE_WORDS = {
     "खोल", "खोलो", "चला", "चलाओ", "बजाओ", "लिख", "लिखो", "मौसम", "समय", "आवाज़",
 }
 
+EXTRA_GATE_WORDS = set()      # commands.py yahan app/site ke naam daal deta hai
+CHAT_WORDS = {"what", "why", "how", "who", "when", "where", "which", "hello", "hi", "hey", "thanks", "thank", "bye",
+              "tum", "aap", "kaise", "kaisa", "kaisi", "kya", "kaun", "kyun", "kyu", "explain", "tell", "joke",
+              "yes", "no", "good", "morning", "night", "sorry", "wow", "nice", "love", "hmm", "okay", "ok", "name"}
+
 SYSTEM_TEMPLATE = """You turn a voice-assistant user's request into ONE command.
 The user speaks casually in English, Hindi or Hinglish, and speech recognition can mis-spell names.
 
@@ -86,8 +91,222 @@ agla gaana lagao -> next song
 ye tab band kar do -> close tab
 screen lock kar do -> lock the screen
 what is photosynthesis -> CHAT
+tum kya kya kar sakte ho -> what can you do
 tum kaise ho -> CHAT
 explain how a CPU works -> CHAT"""
+
+
+# ============================================================
+# STEP 0: AI ke bina, turant — casual Hinglish / galat suni hui baat ko sahi command me badalna
+# ("setting ko close karo" -> "close settings", "kalank bajao" -> "play kalank", "Innova open youtube" -> "open youtube")
+# ============================================================
+import difflib
+
+WAKE_ALIASES = ("hey nova", "ok nova", "okay nova", "hi nova", "hey jarvis", "ok jarvis", "nova", "novah", "nover",
+                "innova", "noba", "jarvis", "jarvish", "jervish", "jervis", "jarwis")
+_FILLERS = re.compile(
+    r"\b(?:please|plz|pls|kindly|can you|could you|would you|will you|can u|just|yaar|yar|bhai|bro|zara|jara|"
+    r"thoda|thodi|na|ji|hey|hi|ok|okay|for me|mere liye|ek baar|ek bar|abhi|jaldi|zaldi|quickly|right now|"
+    r"tum|aap|mujhe|mujhko|karna hai|karna|chahiye)\b")
+_AUX = r"(?:\s+(?:kar|karo|kar\s*do|kardo|kar\s*de|karde|kijiye|kariye|do|de|dena|dijiye|dijiye|jaldi|please))*"
+_OPEN_V = r"(?:khol\w*|open|start|chalu|shuru|launch|on)"
+_CLOSE_V = r"(?:band|bandh|bund|close|quit|exit|hata\w*|off)"
+_PLAY_V = r"(?:baja\w*|chala\w*|laga\w*|play|sun\w*)"
+_STOP_WORDS = {"i", "you", "we", "to", "is", "are", "how", "what", "why", "can", "the", "a", "an", "this", "that",
+               "it", "me", "my", "do", "does", "when", "where", "who", "which", "and", "or", "of", "in", "on"}
+_QUESTION = {"what", "why", "how", "who", "when", "where", "which", "should", "could", "would", "can", "i", "tum", "kya",
+             "kaise", "kyun", "kaun", "does", "do", "is", "are"}
+_MUSIC = r"(?:gaana|gana|gaane|song|songs|music|track|video|sangeet)"
+
+
+def _tidy(text):
+    t = (text or "").lower().replace("’", "'")
+    t = re.sub(r"[^\w\s'ऀ-ॿ]", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _strip_wake(t):
+    changed = True
+    while changed and t:
+        changed = False
+        for w in sorted(WAKE_ALIASES, key=len, reverse=True):
+            for pat in (rf"^{w}\b[\s,]*", rf"[\s,]*\b{w}$"):
+                new = re.sub(pat, "", t).strip()
+                if new != t and new:
+                    t, changed = new, True
+    return t
+
+
+def _fuzzy(name, known, cutoff=0.78):
+    hit = difflib.get_close_matches(name, known, n=1, cutoff=cutoff)
+    return hit[0] if hit else None
+
+
+def _title(s):
+    return " ".join(w.capitalize() for w in s.split())
+
+
+FREE_TEXT_PREFIXES = ("write about ", "play ", "search for ", "youtube search ", "weather in ", "open website ")
+VAGUE = {"kuch", "kuchh", "koi", "kuch bhi", "something", "anything", "koi bhi", "koi gaana", "koi gana"}
+
+
+def is_free_text(candidate):
+    """Aise commands jinme naam/topic bola gaya hota hai (speech me galat ho sakta hai). Inme AI spelling theek karta hai."""
+    return candidate.startswith(FREE_TEXT_PREFIXES)
+
+
+def candidates(text, apps=(), sites=()):
+    """
+    text ke liye commands ke 'canonical' roop ki list (sabse pehle original). commands.py inhe ek ek karke
+    registry se match karta hai. Sab deterministic hai: AI nahi, delay nahi.
+    """
+    out = []
+
+    def add(c):
+        if c and c not in out:
+            out.append(c)
+
+    add((text or "").strip())
+    orig = _tidy(text)
+    had_wake = _strip_wake(orig) != orig
+    add(_strip_wake(orig))                     # sirf wake word hata ke (fillers ke bina)
+    t = _FILLERS.sub(" ", _strip_wake(orig))
+    t = re.sub(r"\s+", " ", t).strip()
+    add(t)
+    if not t:
+        return out
+    # Sawaal / samjhao wali baat ("how do I close tabs", "why does my laptop lock") command nahi hoti: rewrite mat karo
+    if re.search(r"\b(?:how|why|explain|does|did|should|meaning|difference|kaise|kyun|kyu)\b", orig):
+        return out
+    known = list(apps) + list(sites)
+
+    # ---- seedhe, fixed bolchaal ----
+    if re.search(r"\b(?:awaaz|awaz|aawaz|volume|sound)\b", t):
+        if re.search(r"\b(?:badha\w*|up|increase|zyada|jyada|tez|unchi|louder|high|full)\b", t):
+            add("turn up volume")
+        elif re.search(r"\b(?:ghata\w*|kam|down|decrease|dheere|dheema|halka|low|lower)\b", t):
+            add("turn down volume")
+        elif re.search(r"\bunmute\b|\bchalu\b", t):
+            add("unmute")
+        elif re.search(r"\b(?:mute|band|bandh|off|zero)\b", t):
+            add("mute")
+    if re.fullmatch(r"(?:mute|unmute)(?: karo| kar do)?", t):
+        add(t.split()[0])
+    if re.search(r"\b(?:kitne baje|time kya|samay kya|what time|time batao|time bata|time kitna|current time|time dikha)\b", t):
+        add("what time is it")
+    if re.search(r"\b(?:tarikh|tareekh|today s date|todays date|date batao|date kya|aaj ki date|kaun sa din|aaj kaun sa din)\b", t):
+        add("what is today's date")
+    if re.search(r"\bscreenshot\b|screen\s*(?:ka\s*)?(?:photo|shot|capture)", t):
+        add("take a screenshot")
+    elif re.search(r"\b(?:selfie|photo|picture|pic|tasveer)\b", t) and re.search(
+            r"\b(?:le|lo|kheench\w*|khich\w*|click|take|capture|kar)\b", t):
+        add("take a photo")
+    if re.search(r"\block\b", t) and re.search(r"\b(?:screen|computer|pc|laptop)\b", t):
+        add("lock the screen")
+    if re.search(r"\b(?:tab|tabs)\b", t):
+        if re.search(rf"\b{_CLOSE_V}\b", t):
+            add("close tab")
+        elif re.search(r"\b(?:naya|nayi|new)\b", t):
+            add("new tab")
+    if re.search(r"\bscroll\b|\b(?:neeche|niche|upar)\s+(?:jao|ja)\b", t):
+        add("scroll up" if re.search(r"\b(?:up|upar)\b", t) else "scroll down")
+    if re.search(r"\b(?:refresh|reload)\b", t):
+        add("refresh")
+    if re.search(r"\bminimi[sz]e\b|chhota kar|chota kar", t):
+        add("minimize")
+    if re.search(r"\bmaximi[sz]e\b|bada kar", t):
+        add("maximize")
+    if re.search(r"\bdesktop\b", t) and re.search(r"\b(?:dikha\w*|show|dikhao)\b", t):
+        add("show desktop")
+    if re.fullmatch(r"(?:copy|paste|undo|select all)(?: karo| kar do| kar de)?", t):
+        add(t.split(" kar")[0])
+    if re.fullmatch(r"save(?: this| it| file)?(?: karo| kar do| kar de)?", t):
+        add("save this")
+    if re.search(r"\b(?:sab|saari|saara|memory)\b.*\b(?:bhool|bhul|forget)\w*|\bforget\b", t):
+        add("forget everything")
+    if had_wake and re.search(r"\b(?:wapas|vapas|back|screen|window)\b", t) and re.search(
+            r"\b(?:aao|aa|jao|ja|par|pe|show|dikha\w*)\b", t):
+        add("go to nova")
+    if re.fullmatch(r"(?:wapas|vapas) (?:aao|aa jao|jao)", t):
+        add("go to nova")
+
+    # ---- music control ----
+    if re.search(rf"\b(?:agla|agle|next|aage wala)\b.*\b{_MUSIC}\b|\b{_MUSIC}\b.*\b(?:agla|next|badlo|badal\w*)\b", t):
+        add("next song")
+    if re.search(rf"\b(?:pichla|pichle|previous|peeche wala|purana)\b.*\b{_MUSIC}\b", t):
+        add("previous song")
+    if re.search(rf"\b{_MUSIC}\b.*\b(?:rok\w*|ruk\w*|pause|stop|band)\b|\b(?:rok|roko|ruko|pause)\b", t):
+        add("pause music")
+    if re.search(rf"\b{_MUSIC}\b.*\b(?:chalu|resume|continue|phir se|fir se)\b", t):
+        add("resume")
+
+    # ---- weather ----
+    m = re.search(r"^(?P<city>[a-z ]+?)\s+(?:me|mein|ka|ki|ke)\s+(?:aaj ka\s+|abhi ka\s+)?(?:mausam|weather)", t)
+    if m and m.group("city") not in ("aaj", "abhi"):
+        add(f"weather in {_title(m.group('city'))}")
+    elif re.search(r"^(?:aaj ka |abhi ka )?(?:mausam|weather)\b", t):
+        m2 = re.search(r"\b(?:in|me|mein|ka)\s+(?P<c>[a-z ]+?)(?:\s+(?:kaisa|kya|batao|bata)\b.*)?$", t)
+        add(f"weather in {_title(m2.group('c'))}" if m2 and m2.group("c") not in ("aaj", "abhi") else "weather")
+
+    # ---- likhna ----
+    t_note = re.sub(r"\bnotepad\s*(?:khol\w*\s*(?:ke|kar)?|me|mein|pe|par|open)?\b", " ", t)
+    t_note = re.sub(r"\s+", " ", t_note).strip()
+    m = re.search(r"^(?:write|likh\w*|note)\s+(?:about\s+)?(?P<topic>.+?)" + _AUX + r"$", t_note)
+    if not m:
+        m = re.search(r"^(?P<topic>.+?)\s+(?:ke\s+(?:bare|baare)\s+(?:me|mein)|par|pe|ke liye|ke upar)\s+(?:kuch\s+)?"
+                      r"(?:likh\w*|note\s+\w+|write)" + _AUX + r"$", t_note)
+    if m and m.group("topic") not in VAGUE:
+        add(f"write about {m.group('topic').strip()}")
+
+    # ---- YouTube / search / play ----
+    yt = re.search(r"\byoutube\b", t)
+    m = re.search(rf"^(?P<q>.+?)\s+(?:ko\s+)?(?:youtube\s+(?:pe|par|me|mein|on)\s+)?{_PLAY_V}" + _AUX + r"$", t)
+    if m and m.group("q") and not (set(m.group("q").split()) & _QUESTION):
+        q = re.sub(r"\byoutube\s*(?:pe|par|me|mein|on)?\b", "", m.group("q")).strip()
+        if q and q not in known and q not in VAGUE and q not in ("music", "gaana", "gana", "song"):
+            add(f"play {q} on youtube" if yt else f"play {q}")
+    m = re.search(rf"^{_PLAY_V}\s+(?P<q>.+)$", t)
+    if m and not re.match(r"^(?:on|the)\b", m.group("q")):
+        add(f"play {m.group('q').strip()}")
+    m = re.search(r"^(?P<q>.+?)\s+(?:google\s+(?:pe|par|me|mein)\s+)?(?:search|dhoondh\w*|dhundh\w*|khoj\w*|google)" + _AUX + r"$", t)
+    if m and not (set(m.group("q").split()) & _QUESTION):
+        q = re.sub(r"\b(?:google|youtube)\s*(?:pe|par|me|mein)?\b", "", m.group("q")).strip()
+        if q:
+            add(f"youtube search {q}" if yt else f"search for {q}")
+    m = re.search(r"^(?:search|google|dhoondh\w*|find)\s+(?:for\s+)?(?P<q>.+)$", t)
+    if m:
+        add(f"search for {m.group('q').strip()}")
+
+    # ---- app / site kholna & band karna: "<naam> [ko] <verb> [karo]" ya "<verb> <naam>" ----
+    def classify(obj):
+        obj = re.sub(r"^(?:the|my|your|apna|apni|ye|yeh|is|isko)\s+", "", obj.strip())
+        obj = re.sub(r"\s+(?:app|application|ko)$", "", obj).strip()
+        if not obj or len(obj.split()) > 3 or (set(obj.split()) & _STOP_WORDS):
+            return None
+        if obj in known:
+            return obj
+        return _fuzzy(obj, known)
+
+    pairs = [(rf"^(?P<o>.+?)\s+(?:ko\s+)?(?P<v>{_OPEN_V}){_AUX}$", "open"),
+             (rf"^(?P<v>{_OPEN_V})\s+(?P<o>.+?){_AUX}$", "open"),
+             (rf"^(?P<o>.+?)\s+(?:ko\s+)?(?P<v>{_CLOSE_V}){_AUX}$", "close"),
+             (rf"^(?P<v>{_CLOSE_V})\s+(?:karo\s+|kar do\s+)?(?P<o>.+?){_AUX}$", "close"),
+             (rf"^(?P<o>.+?)\s+(?:ko\s+)?(?:chala\w*|laga\w*|baja\w*){_AUX}$", "open")]
+    for rx, verb in pairs:
+        m = re.search(rx, t)
+        if not m:
+            continue
+        name = classify(m.group("o"))
+        if name:
+            add(f"{verb} {name}")
+        elif verb == "open" and m.group("o") and len(m.group("o").split()) <= 2 \
+                and not (set(m.group("o").split()) & _STOP_WORDS) and m.groupdict().get("v") not in ("on",):
+            add(f"open website {m.group('o').strip()}")
+        break
+    # sirf "<verb> karo" (kuch naam nahi): "close karo" -> is window ko band karo
+    if re.fullmatch(rf"{_CLOSE_V}{_AUX}", t):
+        add("close this window")
+    return out
 
 
 def looks_like_command(text):
@@ -98,7 +317,10 @@ def looks_like_command(text):
     if len(words) > MAX_WORDS:
         return False
     tokens = set(re.findall(r"[a-zऀ-ॿ']+", text.lower()))
-    return bool(tokens & GATE_WORDS)
+    if tokens & GATE_WORDS or tokens & EXTRA_GATE_WORDS:
+        return True
+    # Chhoti baat (<=4 shabd) jo sawaal / greeting nahi hai, wo aksar command hoti hai ("calculator", "chrome chalu")
+    return len(words) <= 4 and not (tokens & CHAT_WORDS)
 
 
 def _clean_reply(raw):

@@ -92,6 +92,20 @@ def _load_piper_voice(model):
         return voice
 
 
+PIPER_LENGTH_SCALE = os.environ.get("PIPER_LENGTH_SCALE", "").strip()     # e.g. 1.15 = thoda dheere, 0.9 = thoda tez
+
+
+def _piper_syn_config():
+    """.env me PIPER_LENGTH_SCALE ho to bolne ki speed set karta hai; warna None (voice ka default)."""
+    if not PIPER_LENGTH_SCALE:
+        return None
+    try:
+        from piper import SynthesisConfig
+        return SynthesisConfig(length_scale=float(PIPER_LENGTH_SCALE))
+    except Exception:
+        return None
+
+
 def _generate_piper_inprocess(text, model):
     """Piper Python API se (CLI process banaye bina) wav bytes banata hai."""
     voice = _load_piper_voice(model)
@@ -99,7 +113,11 @@ def _generate_piper_inprocess(text, model):
     with _piper_synth_lock:
         with wave.open(buf, "wb") as wf:
             if hasattr(voice, "synthesize_wav"):
-                voice.synthesize_wav(text, wf)      # piper-tts 1.3+
+                syn = _piper_syn_config()
+                if syn is not None:
+                    voice.synthesize_wav(text, wf, syn_config=syn)
+                else:
+                    voice.synthesize_wav(text, wf)      # piper-tts 1.3+
             else:
                 voice.synthesize(text, wf)          # purana piper-tts (1.2.x)
     data = buf.getvalue()
@@ -214,6 +232,10 @@ _EMOJI_PATTERN = re.compile(
     "\U0001F900-\U0001F9FF"  # supplemental symbols & pictographs
     "\U00002600-\U000026FF"  # misc symbols
     "\U0001FA70-\U0001FAFF"  # symbols & pictographs extended-A
+    "\U0001F7E0-\U0001F7FF"  # coloured circles/squares
+    "\U00002B00-\U00002BFF"  # arrows, stars
+    "\U00002300-\U000023FF"  # misc technical
+    "‍️︎⃣"  # emoji joiner / variation selectors
     "]+",
     flags=re.UNICODE,
 )
@@ -221,20 +243,90 @@ _EMOJI_PATTERN = re.compile(
 
 def _clean_text_for_speech(text):
     """
-    TTS ko bolne se pehle text saaf karta hai — markdown symbols
-    (**bold**, *italic*, # headers, `code`) aur emoji hata deta hai,
-    warna TTS unhe literally bolne ki koshish karta hai ("asterisk
-    asterisk...") jo bahut awkward sunayi deta hai.
+    TTS ko bolne se pehle text saaf karta hai: markdown ([link](url), **bold**, # headers, `code`, bullets),
+    bare URLs aur emoji hata deta hai. Warna TTS unhe literally bolta hai ("h t t p s colon slash..."),
+    jisse lambe jawab me awaaz/speed ulti-seedhi ho jaati hai.
     """
-    text = re.sub(r"\*\*(.*?)\*\*", r"\1", text)   # **bold** -> bold
-    text = re.sub(r"\*(.*?)\*", r"\1", text)       # *italic* -> italic
-    text = re.sub(r"__(.*?)__", r"\1", text)       # __bold__ -> bold
-    text = re.sub(r"_(.*?)_", r"\1", text)         # _italic_ -> italic
-    text = re.sub(r"`(.*?)`", r"\1", text)         # `code` -> code
-    text = re.sub(r"^#+\s*", "", text, flags=re.MULTILINE)  # # Headers
-    text = _EMOJI_PATTERN.sub("", text)            # emoji hatao
-    text = re.sub(r"\s+", " ", text).strip()       # extra spaces saaf karo
+    text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)            # code block bolne layak nahi
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", text)                  # ![image](url) -> hata do
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)               # [text](url) -> text
+    text = re.sub(r"https?://\S+|www\.\S+", " ", text)                  # bare URL hatao
+    text = re.sub(r"\*\*(.*?)\*\*", r"\1", text)                        # **bold** -> bold
+    text = re.sub(r"\*(.*?)\*", r"\1", text)                            # *italic* -> italic
+    text = re.sub(r"__(.*?)__", r"\1", text)
+    text = re.sub(r"(?<!\w)_(.*?)_(?!\w)", r"\1", text)
+    text = re.sub(r"`(.*?)`", r"\1", text)                              # `code` -> code
+    text = re.sub(r"^\s*#+\s*", "", text, flags=re.MULTILINE)           # # Headers
+    text = re.sub(r"^\s*(?:[-*+•]|\d+[.)])\s+", "", text, flags=re.MULTILINE)   # bullets / numbering
+    text = text.replace("*", " ").replace("#", " ").replace("~", " ").replace("|", " ")
+    text = re.sub(r"\s*[—–]+\s*", ", ", text)                           # dash -> halka pause
+    text = _EMOJI_PATTERN.sub("", text)                                 # emoji hatao
+    text = re.sub(r"([!?.,])\1{1,}", r"\1", text)                       # "!!!" / "..." -> ek
+    text = re.sub(r"\s+([,.!?;:])", r"\1", text)
+    text = re.sub(r"\s+", " ", text).strip()
     return text
+
+
+MAX_TTS_CHARS = int(os.environ.get("MAX_TTS_CHARS", "220") or 220)
+
+
+def _split_for_tts(text, limit=None):
+    """
+    Bahut lambe tukde ko comma/space par chhote tukdon me todta hai (<= limit chars). Piper lambi line ko ek
+    saans me bolne ki koshish karta hai jisse awaaz/speed ulti-seedhi ho jaati hai; chhote tukde hamesha ek jaise bolte hain.
+    """
+    limit = limit or MAX_TTS_CHARS
+    text = text.strip()
+    if len(text) <= limit:
+        return [text] if text else []
+    pieces, current = [], ""
+    for part in re.split(r"(?<=[.!?,;:।])\s+", text):
+        if len(part) > limit:                                           # bina punctuation ka lamba hissa: shabdon par todo
+            words, chunk = part.split(), ""
+            for w in words:
+                if chunk and len(chunk) + 1 + len(w) > limit:
+                    pieces.append(chunk)
+                    chunk = w
+                else:
+                    chunk = f"{chunk} {w}".strip()
+            part = chunk
+        if current and len(current) + 1 + len(part) > limit:
+            pieces.append(current)
+            current = part
+        else:
+            current = f"{current} {part}".strip()
+    if current:
+        pieces.append(current)
+    return pieces
+
+
+def _join_wavs(parts):
+    """Same format ke kai wav bytes ko ek wav me jodta hai."""
+    frames, params = [], None
+    for data in parts:
+        with wave.open(io.BytesIO(data), "rb") as w:
+            if params is None:
+                params = w.getparams()
+            frames.append(w.readframes(w.getnframes()))
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setparams(params)
+        w.writeframes(b"".join(frames))
+    return out.getvalue()
+
+
+def _generate_piper_chunked(text):
+    """Piper: lamba text ho to chhote tukdon me banao aur jod do (ek jaisi speed, saaf awaaz)."""
+    pieces = _split_for_tts(text)
+    if len(pieces) <= 1:
+        return _generate_piper_bytes(text)
+    parts = []
+    for piece in pieces:
+        data, fmt = _generate_piper_bytes(piece)
+        if fmt != "wav":
+            return _generate_piper_bytes(text)
+        parts.append(data)
+    return _join_wavs(parts), "wav"
 
 
 def _generate_audio(text):
@@ -249,7 +341,7 @@ def _generate_audio(text):
     text = _clean_text_for_speech(text)
 
     try:
-        return _generate_piper_bytes(text)
+        return _generate_piper_chunked(text)
     except Exception as e:
         print(f"TTS: Piper failed ({e}), trying online provider...")
 

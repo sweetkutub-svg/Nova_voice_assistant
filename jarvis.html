@@ -1543,8 +1543,29 @@ void main(){
       /* "Hey Nova" mode: mic hamesha sunta hai. Soya hua ho to sirf wake word ("Nova") pe jaagta hai,
          Nova window ko screen par aage laata hai, aur SLEEP_AFTER_MS tak kuch na bolo to wapas so jaata hai. */
       const WAKE_RX = /\b(?:(?:hey|ok|okay|hi)\s+)?(?:nova|novah|jervish|jarvis)\b[\s,.!?:;-]*/i;
-      const SLEEP_AFTER_MS = 30000;
+      const SLEEP_AFTER_MS = 120000;     // 2 minute kuch na bolo to so jao (pehle 30 second tha: bahut jaldi)
       const FOCUS_URL = STREAM_URL.replace('/stream', '/focus');
+      const PHRASE_URL = STREAM_URL.replace('/stream', '/phrase');
+
+      /* Fixed lines ("Yes? Go ahead", "Going to sleep") ki awaaz backend se aati hai (ek baar fetch, phir cache). */
+      const PHRASES = {
+        wake: "Yes? Go ahead, I'm listening.",
+        sleep: "Going to sleep. Say Nova to wake me up."
+      };
+      const phraseCache = {};
+      function fetchPhrase(key) {
+        if (!phraseCache[key]) {
+          phraseCache[key] = fetch(PHRASE_URL, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key })
+          }).then(r => r.ok ? r.json() : null).then(d => d && d.audio_base64 ? d : null).catch(() => null);
+        }
+        return phraseCache[key];
+      }
+      async function speakPhrase(key, onDone) {
+        const d = await Promise.race([fetchPhrase(key), new Promise(r => setTimeout(() => r(null), 2500))]);
+        if (d) speak({ reply: PHRASES[key], audio: d.audio_base64, audioFormat: d.audio_format || 'wav' }, onDone);
+        else { delete phraseCache[key]; speak(PHRASES[key], onDone) }      // awaaz na mile to bhi text + chime
+      }
       const wakeBtn = $('wake-btn');
       let wakeMode = false, awake = true, busy = false, sleepTimer = null, restartTimer = null, busySince = 0;
       let recStart = 0, gotResult = false, lastErr = '', userStopped = false, quickRetries = 0;
@@ -1610,7 +1631,7 @@ void main(){
         awake = false; convoActive = false; setBusy(true);
         chime(false); showCaption();
         stopRecognizer();
-        speak("Going to sleep. Say Nova to wake me up.", () => { setState('idle'); resumeListening(); showCaption(); });
+        speakPhrase('sleep', () => { setState('idle'); resumeListening(); showCaption(); });
       }
       function wakeUp(restOfSentence, original) {
         awake = true;
@@ -1623,7 +1644,7 @@ void main(){
         } else {
           getCtx();
           addMessage('user', original);
-          speak("Yes? Go ahead, I'm listening.", resumeListening);
+          speakPhrase('wake', resumeListening);
         }
       }
 
@@ -1649,7 +1670,7 @@ void main(){
         setTimeout(() => {
           if (justWake) {
             diagLatency.textContent = Math.round(performance.now() - t0) + ' ms';
-            speak("Yes? Go ahead, I'm listening.", after);
+            speakPhrase('wake', after);
           } else {
             streamCommand(toProcess, after, t0);
           }
@@ -1667,6 +1688,7 @@ void main(){
         try { localStorage.setItem('nova_wake', on ? '1' : '0') } catch (e) { }
         clearTimeout(sleepTimer);
         if (on) {
+          fetchPhrase('wake'); fetchPhrase('sleep');          // pehle se taiyaar rakho, jaagte hi turant bole
           convoActive = true; setBusy(false);
           if (recognizing) { stopRecognizer() }       // continuous mode me dobara shuru hoga (onend)
           else startRecognizer();
@@ -1693,6 +1715,7 @@ void main(){
           else { setState('listening'); showCaption() }
           setTimeout(startMic, 600);       // orb ka level-meter: recognizer ke saath mic ek saath na uthe (kuch Chrome me session abort hota hai)
         };
+        recognizer.onspeechstart = () => { if (wakeMode && awake && !busy) armSleepTimer() };   // bol rahe ho to sone mat do
         recognizer.onresult = e => {
           for (let i = e.resultIndex; i < e.results.length; i++) {
             if (!e.results[i].isFinal) continue;
@@ -1762,7 +1785,15 @@ void main(){
           }
         };
         wakeBtn.addEventListener('click', () => { getCtx(); setWakeMode(!wakeMode) });
-        try { if (localStorage.getItem('nova_wake') === '1') setWakeMode(true) } catch (e) { }
+        $('text-input').addEventListener('input', () => { if (wakeMode && awake && !busy) armSleepTimer() });   // type kar rahe ho to sone mat do
+        /* Hey Nova default ON. Sirf tab OFF jab user ne khud button se band kiya ho (wo yaad rehta hai). */
+        let wantWake = true;
+        try { if (localStorage.getItem('nova_wake') === '0') wantWake = false } catch (e) { }
+        if (wantWake) setWakeMode(true);
+        /* Beep ke liye browser ko ek baar user-gesture chahiye: pehle click/key par audio unlock kar do */
+        const unlockAudio = () => { try { getCtx() } catch (e) { } };
+        document.addEventListener('pointerdown', unlockAudio, { once: true });
+        document.addEventListener('keydown', unlockAudio, { once: true });
       } else {
         micCaption.textContent = 'Mic not supported here. Use Chrome or Edge, or type below.';
         wakeBtn.style.display = 'none';
