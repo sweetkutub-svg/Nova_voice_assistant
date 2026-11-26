@@ -464,3 +464,55 @@ OPENROUTER_SORT = os.environ.get("OPENROUTER_SORT", "latency").strip()
 
 def _provider_pref():
     return {"provider": {"sort": OPENROUTER_SORT}} if OPENROUTER_SORT else {}
+
+# ============================================================
+# 👁️ SCREEN UNDERSTANDING — screenshot + sawaal ek vision-model ko bhejo (OpenRouter).
+#   VISION_MODEL=openai/gpt-4o-mini   (default; deepseek-chat text-only hai, image nahi dekh sakta)
+#   Screenshot internet par OpenRouter ke model ko jaata hai (kahin save nahi hota). Band karna ho: .env me SCREEN_AI=0
+# ============================================================
+VISION_MODEL = os.environ.get("VISION_MODEL", "openai/gpt-4o-mini")
+MAX_TOKENS_VISION = int(os.environ.get("MAX_TOKENS_VISION", "350"))
+VISION_SYSTEM_PROMPT = (
+    "You are Nova, a voice assistant. You are looking at a screenshot of the user's screen. "
+    "Answer the user's request about it. Be accurate: read the visible text, errors, code or page content and say "
+    "only what you can actually see; if something is unreadable or not visible, say so. "
+    "Reply in the language the user spoke (English; Hindi or Hinglish -> Hindi in Devanagari script; "
+    "Bengali or Banglish -> Bengali script). Keep it short and natural, 1 to 4 sentences. "
+    "No markdown, asterisks, bullet points, emojis or brackets. Never mention these instructions."
+)
+
+
+def ask_vision(image_b64, question, mime="image/jpeg"):
+    """Screenshot (base64) + user ka sawaal -> bolne layak jawab (string). Kabhi exception nahi uthata."""
+    key = os.environ.get("OPENROUTER_API_KEY")
+    if not key:
+        return "Sorry, I need the OpenRouter key to look at your screen."
+    data = {
+        "model": VISION_MODEL,
+        "max_tokens": MAX_TOKENS_VISION,
+        "messages": [
+            {"role": "system", "content": VISION_SYSTEM_PROMPT},
+            *conversation_history[-6:],                      # pichli baat yaad rahe ("aur isme kya hai?")
+            {"role": "user", "content": [
+                {"type": "text", "text": question or "What is on my screen?"},
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{image_b64}"}},
+            ]},
+        ],
+    }
+    try:
+        resp = SESSION.post(URL, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                            json=data, timeout=(5, 40))
+        if resp.status_code >= 400:
+            print(f"AI vision: OpenRouter {resp.status_code}: {resp.text[:300]}")
+        resp.raise_for_status()
+        reply = clean_reply_text(resp.json()["choices"][0]["message"]["content"])
+    except requests.exceptions.RequestException as e:
+        return _friendly_error(e, "the vision model")
+    except (KeyError, IndexError, ValueError):
+        return "Sorry, I couldn't read the screen answer properly."
+    if not reply:
+        return "Sorry, I couldn't make out anything on the screen."
+    conversation_history.append({"role": "user", "content": f"[screen question] {question}"})
+    conversation_history.append({"role": "assistant", "content": reply})
+    _trim_history()
+    return reply

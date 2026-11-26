@@ -65,6 +65,12 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(commands.intent_router, "to_command", fake_to_command)   # AI router (network nahi)
     monkeypatch.setattr(commands, "_youtube_first_video", lambda q: None)        # YouTube scraping (network nahi)
     monkeypatch.setattr(commands.webbrowser, "open", lambda url: opened.append(url))
+    # Tests apni fixed gaane-library use karte hain: aapki asli musicLibeary.py badalne par bhi tests na tootein
+    monkeypatch.setattr(commands.musicLibeary, "music", {
+        "wolf": "https://www.youtube.com/watch?v=U47Tr9BB_wE&list=RDU47Tr9BB_wE&start_radio=1",
+        "kalank": "https://www.youtube.com/watch?v=Grr0FlC8SQA&list=RDGrr0FlC8SQA&start_radio=1",
+        "qaafirana": "https://youtu.be/OBgOwAf-oVI?si=nT6Enqkf6aY0ctzE",
+    })
     monkeypatch.setattr(commands, "GENERATED_SITES_DIR", tmp_path / "sites")
     monkeypatch.setattr(commands, "SCREENSHOT_DIR", tmp_path / "shots")
     return types.SimpleNamespace(commands=commands, ai=fake, spoken=spoken, streamed=streamed,
@@ -603,6 +609,64 @@ def test_router_chat_error_and_missing_key_return_none(monkeypatch):
     assert ir.to_command("youtube chala do", ["open youtube"]) is None
 
 
+# ---------- Screen samajhna (vision) ----------
+def test_look_at_screen_sends_original_question_and_screenshot(env):
+    c = env.commands
+    env.monkeypatch.setattr(c, "AUTOMATION_AVAILABLE", True)
+    env.monkeypatch.setattr(c, "_grab_screen_b64", lambda: "IMG64")
+    seen = []
+    env.monkeypatch.setattr(c.client_deepseek, "ask_vision", lambda img, q: (seen.append((img, q)), "Ye ek code editor hai.")[1], raising=False)
+    assert c.get_text_reply("bhai screen pe kya hai") == "Ye ek code editor hai."
+    assert seen == [("IMG64", "bhai screen pe kya hai")]            # Hinglish sawaal ka original text jaata hai
+
+
+def test_look_at_screen_can_be_turned_off_and_needs_automation(env):
+    c = env.commands
+    env.monkeypatch.setattr(c, "AUTOMATION_AVAILABLE", True)
+    env.monkeypatch.setattr(c, "SCREEN_AI", False)
+    env.monkeypatch.setattr(c, "_grab_screen_b64", lambda: pytest.fail("band hone par screenshot nahi lena"))
+    assert "turned off" in c.get_text_reply("look at my screen")
+
+
+def test_ask_vision_builds_image_request_and_cleans_reply(monkeypatch):
+    import importlib.util, pathlib
+    spec = importlib.util.spec_from_file_location("real_deepseek", pathlib.Path(__file__).with_name("client_deepseek.py"))
+    ds = importlib.util.module_from_spec(spec); spec.loader.exec_module(ds)
+    sent = {}
+
+    class Resp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"choices": [{"message": {"content": "**Error** hai \U0001F600 line 3 par."}}]}
+
+    def post(url, headers=None, json=None, timeout=None):
+        sent.update(json); return Resp()
+
+    monkeypatch.setattr(ds.SESSION, "post", post)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    out = ds.ask_vision("QUJD", "ye error kya hai")
+    assert out == "Error hai line 3 par."
+    parts = sent["messages"][-1]["content"]
+    assert parts[0]["text"] == "ye error kya hai" and parts[1]["image_url"]["url"].startswith("data:image/jpeg;base64,QUJD")
+    assert sent["model"] == ds.VISION_MODEL and sent["max_tokens"] == ds.MAX_TOKENS_VISION
+    assert ds.conversation_history[-1] == {"role": "assistant", "content": "Error hai line 3 par."}
+
+
+
+def test_screen_target_is_window_right_below_nova(env):
+    c = env.commands
+    W = lambda t, v=True, m=False, w=1000, h=800: types.SimpleNamespace(title=t, visible=v, isMinimized=m, width=w, height=h)
+    wins = [W("Nova - Voice assistant"), W("Program Manager"), W("small", w=100), W("main.py - VS Code"), W("Chrome")]
+    assert c._pick_window_below_nova(wins).title == "main.py - VS Code"
+    assert c._pick_window_below_nova([W("Nova - Voice assistant"), W("hidden", m=True)]) is None
+
+
+def test_skin_care_and_normal_chat_are_not_screen_commands(env):
+    for text in ("skin care kaise kare", "meri skin kaisi hai", "screen per BlueStack hai"):
+        found = env.commands.resolve_command(text)
+        assert found is None or found[0].name != "look at screen", text
+
+
 if __name__ == "__main__":
     # VS Code ke "Run Python File" button se bhi chale: python test_commands.py
     sys.exit(pytest.main([__file__, "-q", "-p", "no:cacheprovider"]))
@@ -855,6 +919,80 @@ def test_open_and_close_apps_use_fixed_table(ctl):
     assert ctl.run("open vs code") == "Opening vs code."
 
 
+def test_open_app_switches_to_existing_window_instead_of_launching_new(ctl):
+    c = ctl.c
+    win = types.SimpleNamespace(title="main.py - Visual Studio Code", isMinimized=False)
+    brought = []
+    ctl.c._bring_to_front = lambda w, attempts=6: brought.append(w.title)
+    ctl.c._in_background = lambda fn, *a: fn(*a)
+    ctl.c._windows_for_app = lambda app: [win] if app == "vs code" else []
+    n = len(ctl.ran)
+    assert ctl.run("open vs code") == "Visual Studio Code is already open, switching to it."
+    assert brought == ["main.py - Visual Studio Code"] and len(ctl.ran) == n          # nayi VS Code launch nahi hui
+    assert ctl.run("open calculator") == "Opening calculator."                         # khuli nahi hai -> normal launch
+    ctl.c._windows_for_app = lambda app: [win]
+    assert ctl.run("open notepad") == "Opening notepad."                               # notepad hamesha nayi window (exclude list)
+
+
+def test_launch_hides_console_and_uses_real_vscode_exe(ctl, tmp_path):
+    c = ctl.c
+    exe = tmp_path / "Code.exe"; exe.write_text("x")
+    ctl.c._VSCODE_PATHS = (str(exe),)
+    calls = []
+    ctl.c.subprocess.Popen = lambda args, **k: calls.append((list(args), k))
+    ctl.c._launch("code")
+    assert calls[-1][0] == ["cmd", "/c", "start", "", str(exe)]                         # 'code.cmd' nahi, seedha Code.exe
+    assert "creationflags" in calls[-1][1]                                              # cmd window chhupa hua
+
+
+def test_close_site_closes_only_that_tab_never_whole_browser(ctl):
+    c = ctl.c
+    W = lambda title: types.SimpleNamespace(title=title, isMinimized=False, visible=True, width=1000, height=800)
+    wins = [W("Nova - Voice assistant"), W("Home - YouTube - Google Chrome"), W("main.py - Visual Studio Code")]
+    c._all_windows = lambda: wins
+    brought = []
+    c._bring_to_front = lambda w, attempts=6: brought.append(w.title)
+    c.schedule_return_to_nova = lambda *a, **k: None
+    assert ctl.run("close youtube") == "Closed the YouTube tab."
+    assert brought == ["Home - YouTube - Google Chrome"]
+    assert [e[1] for e in ctl.d.events if e[0] == "hotkey"] == [("ctrl", "w")]          # sirf tab band: Ctrl+W
+    assert not any(a[:2] == ["taskkill", "/IM"] for a in ctl.ran)                      # browser process kabhi nahi maara
+    c._all_windows = lambda: [W("Nova - Voice assistant"), W("Docs - Google Chrome")]
+    # tab peeche hai: Ctrl+Tab se ghumao, title YouTube aate hi Ctrl+W
+    titles = iter(["Docs - Google Chrome", "Inbox - Google Chrome", "Cats - YouTube - Google Chrome"])
+    cur = {"t": ""}
+    def fake_hotkey(*k):
+        ctl.d.events.append(("hotkey", k, "app"))
+        if k == ("ctrl", "tab"):
+            cur["t"] = next(titles)
+    ctl.c.pyautogui.hotkey = fake_hotkey
+    cur["t"] = next(titles)
+    ctl.c.gw = types.SimpleNamespace(getActiveWindow=lambda: types.SimpleNamespace(title=cur["t"]))
+    ctl.c.time.sleep = lambda s: None
+    ctl.d.events.clear()
+    assert ctl.run("close youtube") == "Closed the YouTube tab."
+    assert [e[1] for e in ctl.d.events if e[0] == "hotkey"] == [("ctrl", "tab"), ("ctrl", "tab"), ("ctrl", "w")]
+    # kisi tab me nahi: poora chakkar lagake honest reply
+    ring = ["A - Google Chrome", "B - Google Chrome"]
+    idx = {"i": 0}
+    def hk2(*k):
+        if k == ("ctrl", "tab"): idx["i"] = (idx["i"] + 1) % 2
+    ctl.c.pyautogui.hotkey = hk2
+    ctl.c.gw = types.SimpleNamespace(getActiveWindow=lambda: types.SimpleNamespace(title=ring[idx["i"]]))
+    assert "couldn't find an open YouTube" in ctl.run("close youtube")
+
+
+def test_open_several_sites_at_once(ctl):
+    opened = []
+    ctl.c.webbrowser.open = lambda u, *a, **k: opened.append(u)
+    ctl.c.time.sleep = lambda s: None
+    ctl.c._in_background = lambda f, *a: None
+    r = ctl.run("open youtube and facebook and instagram")
+    assert opened == [ctl.c.SITES["youtube"], ctl.c.SITES["facebook"], ctl.c.SITES["instagram"]]
+    assert r == "Opening Youtube, Facebook, Instagram."
+
+
+
 def test_app_commands_cannot_be_used_for_injection(ctl):
     for evil in ("open calculator & del *", "open calc.exe && whoami", "close notepad; shutdown /s", "open cmd /c calc"):
         found = ctl.c.find_command(evil)
@@ -1031,11 +1169,16 @@ def test_close_app_never_closes_nova_and_falls_back_honestly(closer):
 
 def test_close_this_window_closes_top_non_nova_window(closer):
     closer.desk.wins = closer.desk.wins[1:]                    # Nova upar, phir Chrome, phir Notepad
+    closer.c._bring_to_front = lambda w, attempts=6: None
+    closer.c.schedule_return_to_nova = lambda *a, **k: None
     for phrase in ("close karo", "close this window", "band karo", "close it"):
-        closer.desk.closed.clear()
-        assert closer.run(phrase).startswith("Closing"), phrase
-        assert closer.desk.closed == ["Settings - Google Chrome"], phrase
-    closer.desk.wins = [closer.desk.wins[0]]                   # sirf Nova bachi
+        closer.d.events.clear()
+        assert closer.run(phrase) == "Closing this tab.", phrase       # browser: poori window nahi, sirf tab
+        assert closer.desk.closed == [], phrase
+        assert [e[1] for e in closer.d.events if e[0] == "hotkey"] == [("ctrl", "w")], phrase
+    closer.desk.wins = [w for w in closer.desk.wins if "Chrome" not in w.title]   # non-browser: window.close()
+    assert closer.run("close karo").startswith("Closing") and closer.desk.closed == ["Untitled - Notepad"]
+    closer.desk.wins = [w for w in closer.desk.wins if "Nova" in w.title]   # sirf Nova bachi
     assert "couldn't find" in closer.run("close karo")
 
 
@@ -1044,6 +1187,9 @@ def test_close_this_window_closes_top_non_nova_window(closer):
 # "Kuch bhi bolo, kaam kare": casual Hinglish / galat suni hui baat -> sahi command (AI ke BINA, offline rules)
 # ============================================================
 OFFLINE_CASES = [
+ ("close YouTube","close site"),("youtube band kar do","close site"),
+ ("bhai skin per kya hai","look at screen"),("is page ka Sawari do","look at screen"),
+ ("screen pe kya hai","look at screen"),("ye error kya hai","look at screen"),("isko samjhao","look at screen"),("what's on my screen","look at screen"),("screen lock kar de","lock screen"),
  ("open my portfolio","open portfolio"),("open your developer portfolio","open portfolio"),
  # casual bolchaal
  ("bhai screen lok kar de","lock screen"),("screen band kar de","lock screen"),("mute kar de yaar","mute"),

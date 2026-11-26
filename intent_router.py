@@ -43,7 +43,7 @@ GATE_WORDS = {
     "notepad", "type", "screenshot", "capture", "camera", "photo", "volume", "louder", "quieter",
     "mute", "weather", "temperature", "time", "date", "day", "website", "site", "youtube",
     "facebook", "linkedin", "github", "gmail", "instagram", "forget",
-    "close", "quit", "exit", "minimize", "maximize", "desktop", "tab", "refresh", "reload", "scroll", "pause",
+    "screen", "error", "samjhao", "padho", "close", "quit", "exit", "minimize", "maximize", "desktop", "tab", "refresh", "reload", "scroll", "pause",
     "resume", "next", "previous", "skip", "lock", "paste", "copy", "undo", "save", "fullscreen", "press",
     "switch", "window", "music", "song", "calculator", "calc", "settings", "setting", "chrome", "edge", "paint",
     "word", "excel", "powerpoint", "spotify", "whatsapp", "discord", "telegram", "vlc", "terminal", "explorer",
@@ -330,6 +330,18 @@ def candidates(text, apps=(), sites=()):
         add("go to nova")
     if re.fullmatch(r"(?:wapas|vapas) (?:aao|aa jao|jao)", t):
         add("go to nova")
+
+    # mic ki aam galtiyan: "skin per kya hai" = screen, "sawari/savari" = summary
+    t_scr = re.sub(r"\b(?:skin|scrin|screan|skreen|sakrin|iscreen|screen\s*per)\b(?=\s+(?:per|par|pe|me|mein|ko|ka|ki|dekh|padh|kya|likha))", "screen", t)
+    t_scr = re.sub(r"\b(?:sawari|savari|samri|samari|sumri|saamri|summery|sammary)\b", "summary", t_scr)
+    t_scr = re.sub(r"\b(?:pej|paij|peg)\b", "page", t_scr)
+    t = t_scr if t_scr != t and re.search(r"\b(?:screen|summary|page)\b", t_scr) else t
+    # screen dekh ke batao / ye error kya hai / is page ka summary  -> vision command
+    if (re.search(r"\b(?:screen|page|window)\b", t) and re.search(r"\b(?:dekh\w*|padh\w*|bata\w*|samjha\w*|kya\s+(?:hai|likha|chal)|summar\w*|explain|read|describe|look|check)\b", t)
+            and not re.search(r"\b(?:lock|lok|shot|record|scroll|band|off|close|minimi[sz]e|maximi[sz]e|tab|new|brightness)\b", t)) \
+            or re.search(r"\b(?:ye|yeh|is|iss|isko|isme|isse)\b.*\b(?:error|exception|traceback)\b", t) \
+            or re.search(r"\b(?:isko|ise|iska)\s+(?:samjha\w*|summar\w*|explain|padh\w*)\b", t):
+        add("look at my screen")
 
     # chhote seedhe: "gaana chala de" / "tab kholo" / "nova ko kholo" ("open website gaana" na bane)
     sm = re.fullmatch(rf"(?P<s>.+?)\s+{_MUSIC}\s+(?:chala\w*|laga\w*|baja\w*)", tt)

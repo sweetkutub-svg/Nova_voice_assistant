@@ -428,6 +428,7 @@ SITES = {
     "github": "https://www.github.com",
     "gmail": "https://mail.google.com",
     "instagram": "https://www.instagram.com",
+    "twitter": "https://twitter.com",
 }
 
 _URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
@@ -593,6 +594,8 @@ def resolve_command(text):
     (Command, match) ya None (matlab: normal AI baatcheet).
     """
     # 1) fixed pattern aur casual Hinglish ka turant (bina AI) rewrite — app/volume/time jaise fixed commands
+    global _LAST_UTTERANCE
+    _LAST_UTTERANCE = (text or "").strip()
     cands = intent_router.candidates(text, _APP_NAMES, SITES)
     original = text.strip()
     for cand in cands:
@@ -774,6 +777,21 @@ def open_camera(m):
     return capture_photo()
 
 
+_SITE_ALT = "|".join(SITES)
+
+
+@command("open sites",
+         r"^\s*open\s+(?P<sites>(?:" + _SITE_ALT + r")(?:\s*(?:,|and|&)\s*(?:" + _SITE_ALT + r"))+)\s*[.!]?\s*$",
+         usage="open youtube and facebook and instagram")
+def open_sites(m):
+    names = re.findall(_SITE_ALT, m.group("sites").lower())
+    for n in names:
+        webbrowser.open(SITES[n])
+        time.sleep(0.5)
+    _in_background(front_browser)
+    return "Opening " + ", ".join(n.capitalize() for n in names) + "."
+
+
 @command("open site", r"\bopen\s+(?P<site>" + "|".join(SITES) + r")\b(?!\s+chrome)")
 def open_site(m):
     site = m.group("site").lower()
@@ -791,6 +809,91 @@ PORTFOLIO_URL = "https://www.codewithkutub.online"
 def open_portfolio(m):
     _open_url(PORTFOLIO_URL)
     return "Opening the portfolio."
+
+
+# ---------- Screen samajhna (vision) ----------
+SCREEN_AI = os.environ.get("SCREEN_AI", "1").strip().lower() not in ("0", "false", "no", "off")
+SCREEN_MAX_WIDTH = 1280        # bhejne se pehle chhota karte hain: tez + sasta
+_LAST_UTTERANCE = ""           # user ne asli me kya bola (Hinglish) — vision model ko wahi sawaal jaata hai
+
+
+_SKIP_TITLES = ("program manager", "windows input experience", "microsoft text input", "task switching", "search")
+
+
+def _pick_window_below_nova(windows, nova_title=None):
+    """z-order (upar se neeche) me Nova ke baad pehli asli, dikhti hui app-window. Pure function (test ke liye)."""
+    nova_title = (nova_title or NOVA_WINDOW_TITLE).lower()
+    seen_nova = False
+    for w in windows:
+        title = (getattr(w, "title", "") or "").strip()
+        if not title:
+            continue
+        if nova_title in title.lower():
+            seen_nova = True
+            continue
+        if not seen_nova:
+            continue                                   # Nova ke upar wali windows (kuch nahi hoti) chhodo
+        if not getattr(w, "visible", True) or getattr(w, "isMinimized", False):
+            continue
+        if title.lower() in _SKIP_TITLES or getattr(w, "width", 1000) < 300 or getattr(w, "height", 1000) < 200:
+            continue
+        return w
+    return None
+
+
+def _window_below_nova():
+    try:
+        return _pick_window_below_nova(gw.getAllWindows())
+    except Exception:
+        return None
+
+
+def _grab_screen_b64():
+    """Screen ka JPEG (base64). Nova front me ho to pehle pichli app par jao, taaki user ki asli screen dikhe, Nova ka UI nahi."""
+    import base64
+    import io
+    switched = False
+    if _is_nova_active():
+        target = _window_below_nova()                  # Nova ke theek neeche wali asli app (z-order se; Alt+Tab kabhi desktop par le jaata tha)
+        if target is not None:
+            try:
+                pyautogui.press("alt")                 # foreground-lock trick
+                target.activate()
+                switched = True
+            except Exception:
+                switched = False
+        if not switched:
+            switched = bool(_to_previous_app())
+        time.sleep(0.5)
+    try:
+        img = pyautogui.screenshot()
+    finally:
+        if switched:
+            return_to_nova()
+    if img.width > SCREEN_MAX_WIDTH:
+        img = img.resize((SCREEN_MAX_WIDTH, int(img.height * SCREEN_MAX_WIDTH / img.width)))
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=70)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+@command("look at screen",
+         r"^\s*(?:please\s+)?(?:(?:look\s+at|check|see|read|analy[sz]e|describe|scan)\s+(?:my\s+|the\s+|this\s+)?(?:screen|page|window)"
+         r"|what(?:'s|\s+is)\s+(?:on|in)\s+(?:my\s+|the\s+|this\s+)?(?:screen|page|window)"
+         r"|what\s+am\s+i\s+(?:looking\s+at|seeing)"
+         r"|(?:explain|summari[sz]e|translate)\s+(?:this|that|the|my)\s+(?:screen|page|error|window|text|code))\b",
+         ack="Let me look at your screen.", needs_automation=True,
+         usage="look at my screen  (or: what's on my screen, explain this error, summarize this page)")
+def look_at_screen(m):
+    if not SCREEN_AI:
+        return "Screen understanding is turned off. Set SCREEN_AI=1 in the dot env file to turn it on."
+    question = (_LAST_UTTERANCE or m.string or "").strip()
+    try:
+        image = _grab_screen_b64()
+    except Exception as e:
+        log.exception("screen grab failed")
+        return "Sorry, I couldn't capture the screen."
+    return client_deepseek.ask_vision(image, question)
 
 
 @command("screenshot", r"^\s*(?:take|capture)\s+(?:a\s+)?(?:screenshot|screenshort)\b",
@@ -1050,8 +1153,34 @@ def _resolve_app(name):
     return APP_ALIASES.get(name, name)
 
 
+_VSCODE_PATHS = (
+    r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe",
+    r"%ProgramFiles%\Microsoft VS Code\Code.exe",
+    r"%ProgramFiles(x86)%\Microsoft VS Code\Code.exe",
+)
+_REUSE_EXCLUDE = {"notepad", "command prompt", "cmd", "powershell", "terminal", "file explorer", "explorer"}   # inki nayi window bhi chalti hai
+
+
+def _launch_target(target):
+    """'code' (VS Code ka .cmd) kholne par kala cmd window flash hota hai: asli Code.exe mile to seedha wahi chalao."""
+    if target == "code":
+        for p in _VSCODE_PATHS:
+            exe = os.path.expandvars(p)
+            if os.path.exists(exe):
+                return exe
+    return target
+
+
+# Chrome "Who's using Chrome?" profile-picker na dikhe: .env me CHROME_PROFILE=Default  (ya "Profile 1" ...)
+# Folder ka naam Chrome me chrome://version kholke "Profile Path" ke aakhir se dekho.
+CHROME_PROFILE = os.environ.get("CHROME_PROFILE", "").strip()
+
+
 def _launch(target):
-    subprocess.Popen(["cmd", "/c", "start", "", target])
+    # CREATE_NO_WINDOW: "cmd /c start" ka console window dikhna band (pehle har app kholne par cmd flash hota tha)
+    extra = [f"--profile-directory={CHROME_PROFILE}"] if (CHROME_PROFILE and target == "chrome.exe") else []
+    subprocess.Popen(["cmd", "/c", "start", "", _launch_target(target), *extra],
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 @command("open app", r"^\s*(?:open|launch|start)\s+" + _ART + r"(?P<app>" + _APP_RX + r")(?:\s+app)?\s*$",
@@ -1060,6 +1189,16 @@ def _launch(target):
                "task manager, settings, file explorer, command prompt, whatsapp, discord ...)")
 def open_app(m):
     app = _resolve_app(m.group("app"))
+    # App pehle se khuli hai -> nayi nahi kholte, wahi front me laate hain ("switch to vs code" jaisa)
+    if IS_WINDOWS and AUTOMATION_AVAILABLE and app not in _REUSE_EXCLUDE:
+        try:
+            existing = _windows_for_app(app)
+        except Exception:
+            existing = []
+        if existing:
+            win = existing[0]
+            _in_background(_bring_to_front, win)
+            return f"{APP_TITLE_HINT.get(app, app.capitalize())} is already open, switching to it."
     before = {_win_key(w) for w in _all_windows()} if (IS_WINDOWS and AUTOMATION_AVAILABLE) else set()
     _launch(APPS[app][0])
     _in_background(front_new_app, before, APP_TITLE_HINT.get(app))    # background me na reh jaye
@@ -1106,6 +1245,60 @@ def close_app(m):
     return f"Closing {app}." if result.returncode == 0 else f"{app.capitalize()} doesn't seem to be running."
 
 
+def _active_title():
+    try:
+        return (gw.getActiveWindow().title or "").strip()
+    except Exception:
+        return ""
+
+
+def _find_tab_by_cycling(win, hint, max_tabs=30):
+    """Browser sirf active tab ka naam dikhata hai: isliye Ctrl+Tab se tabs ghumao aur har baar title dekho.
+    hint wali tab mile to us par ruk jao (True). Poora chakkar lag jaye to wahi tab (jahan se shuru kiya) par wapas (False)."""
+    _bring_to_front(win)
+    first = None
+    for _ in range(max_tabs):
+        title = _active_title()
+        if hint in title.lower():
+            return True
+        if first is None:
+            first = title
+        elif title == first:
+            return False                                   # poora chakkar, nahi mili
+        pyautogui.hotkey("ctrl", "tab")
+        time.sleep(0.25)
+    return False
+
+
+_SITE_TITLE = {"youtube": "YouTube", "facebook": "Facebook", "google": "Google", "linkedin": "LinkedIn",
+               "github": "GitHub", "gmail": "Gmail", "instagram": "Instagram"}
+
+
+@command("close site",
+         r"^\s*(?:close|quit|exit)\s+(?:the\s+|this\s+)?(?P<site>" + "|".join(SITES) + r")(?:\s+(?:tab|page|site|website|window))?\s*[.!]?\s*$",
+         windows_only=True, needs_automation=True,
+         usage="close youtube   (closes only that site's TAB, never the whole browser)")
+def close_site(m):
+    site = m.group("site").lower()
+    hint = _SITE_TITLE.get(site, site).lower()
+    name = _SITE_TITLE.get(site, site)
+    # Sirf us site ka TAB band karo (Ctrl+W). Pura browser band karna ("close chrome") alag command hai.
+    browsers = [w for w in _all_windows()
+                if not _is_nova_title(w.title) and (w.title or "").strip().lower().endswith(BROWSER_TITLE_ENDINGS)]
+    for w in browsers:                                   # 1) jo tab abhi saamne hai wahi match kare
+        if hint in (w.title or "").lower():
+            _bring_to_front(w)
+            pyautogui.hotkey("ctrl", "w")
+            schedule_return_to_nova(PAGE_RETURN)
+            return f"Closed the {name} tab."
+    for w in browsers:                                   # 2) peeche ki tabs: Ctrl+Tab se ghumao, title dekhte hue
+        if _find_tab_by_cycling(w, hint):
+            pyautogui.hotkey("ctrl", "w")
+            schedule_return_to_nova(PAGE_RETURN)
+            return f"Closed the {name} tab."
+    return f"I couldn't find an open {name} tab."
+
+
 @command("close window",
          r"^\s*(?:(?:close|quit)(?:\s+(?:this|that|it|the))?(?:\s+(?:window|app|application))?|band)(?:\s+(?:karo|kar\s*do|kardo|kijiye))?\s*[.!]?\s*$",
          windows_only=True, usage="close this window   (closes the app window you were using, never Nova)")
@@ -1116,6 +1309,12 @@ def close_window(m):
         return "I couldn't find a window to close."
     win = cands[0]                      # z-order me sabse upar wali (jo abhi dikh rahi hai)
     title = win.title.strip()
+    if title.lower().endswith(BROWSER_TITLE_ENDINGS) and AUTOMATION_AVAILABLE:
+        # Browser me poori window (saari tabs) band karna khatarnak hai: sirf current tab band karo (Ctrl+W)
+        _bring_to_front(win)
+        pyautogui.hotkey("ctrl", "w")
+        schedule_return_to_nova(PAGE_RETURN)
+        return "Closing this tab."
     try:
         win.close()
     except Exception:
