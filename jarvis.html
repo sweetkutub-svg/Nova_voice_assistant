@@ -576,6 +576,9 @@
       box-shadow: 0 0 0 3px rgba(52, 217, 138, .15)
     }
 
+    #stop-btn:disabled { opacity: .35; cursor: default }
+    #stop-btn { color: #ff6b6b; border-color: rgba(255,107,107,.5) }
+
     .wake[data-awake="0"] {
       opacity: .75
     }
@@ -815,6 +818,20 @@
       border-bottom-left-radius: 6px
     }
 
+    /* "Nova soch raha hai" : teen uchhalte dot (jawab aane se pehle) + live sun raha hu */
+    .msg.typing { display: inline-flex; align-items: center; gap: 5px; padding: 15px 18px }
+    .msg.typing i { width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: .35; animation: tdot 1.1s infinite ease-in-out }
+    .msg.typing i:nth-child(2) { animation-delay: .16s }
+    .msg.typing i:nth-child(3) { animation-delay: .32s }
+    @keyframes tdot { 0%, 70%, 100% { transform: translateY(0); opacity: .3 } 35% { transform: translateY(-5px); opacity: .95 } }
+    .msg.live { opacity: .72; font-style: italic }
+    .msg.live::after { content: ' ▍'; animation: blink 1s steps(2) infinite }
+    @keyframes blink { 50% { opacity: 0 } }
+    .live-cap.interim { opacity: .75; font-style: italic }
+    .live-cap.thinking::after { content: ''; display: inline-block; width: 1.2em; text-align: left; animation: dots 1.2s steps(4) infinite }
+    @keyframes dots { 0% { content: '' } 25% { content: '.' } 50% { content: '..' } 75% { content: '...' } }
+    @media (prefers-reduced-motion: reduce) { .msg.typing i, .msg.live::after, .live-cap.thinking::after { animation: none } }
+
     body,
     .dock,
     .chat,
@@ -1013,10 +1030,9 @@
         <div class="cap" id="mic-caption">Tap to speak</div>
 
         <div class="dock">
+          <button class="wake" id="stop-btn" type="button" disabled title="Stop Nova (or say: stop / ruko / bas, or press Esc)">■ Stop</button>
           <button class="wake" id="wake-btn" type="button" aria-pressed="false"
             title="Always listen for the word Nova, even when the window is in the background">Hey Nova: off</button>
-          <button class="wake" id="lang-btn" type="button" aria-label="Language"
-            title="Speech language: English / বাংলা / हिन्दी (or say: switch to Bengali)">EN</button>
           <form class="composer" id="composer" autocomplete="off">
             <input id="text-input" type="text" placeholder="Type a command or press the mic"
               aria-label="Type a command">
@@ -1116,6 +1132,7 @@
         coreWord.textContent = c.word;
         coreSub.textContent = c.sub;
         diagEngine.textContent = state.charAt(0).toUpperCase() + state.slice(1);
+        const sb = document.getElementById('stop-btn'); if (sb) sb.disabled = !(state === 'speaking' || state === 'thinking');
       }
       function setBackend(text, kind) {
         diagBackend.textContent = text;
@@ -1355,10 +1372,12 @@ void main(){
         if (animate) { liveCap.classList.remove('in'); void liveCap.offsetWidth; liveCap.classList.add('in') }
       }
       function addMessage(role, text) {
+        if (role === 'user') clearLive();
         transcriptEmpty.style.display = 'none';
         const d = document.createElement('div');
         d.className = 'msg ' + (role === 'user' ? 'user' : 'nova');
         d.textContent = text;
+        if (typeof scriptLang === 'function' && role !== 'user') { const l = scriptLang(text); if (l !== curLang) { curLang = l; if (typeof fetchPhrase === 'function') { fetchPhrase(phraseKey('wake')); fetchPhrase(phraseKey('sleep')) } } }
         transcript.appendChild(d);
         transcript.scrollTop = transcript.scrollHeight;
         msgCount++;
@@ -1366,6 +1385,47 @@ void main(){
         chatBadge.classList.add('show');
         setCap(role === 'user' ? 'user' : 'nova', text, true);
         return d;
+      }
+      function bumpCount() {
+        msgCount++;
+        chatBadge.textContent = msgCount > 99 ? '99+' : msgCount;
+        chatBadge.classList.add('show');
+      }
+      /* Live: user ke bolte hi screen par dikhao ki Nova kya sun raha hai (jawab ka intezaar nahi, "sun raha hai" ka saboot) */
+      let liveEl = null;
+      function showLive(text) {
+        transcriptEmpty.style.display = 'none';
+        if (!liveEl) { liveEl = document.createElement('div'); liveEl.className = 'msg user live'; transcript.appendChild(liveEl) }
+        liveEl.textContent = text;
+        transcript.scrollTop = transcript.scrollHeight;
+        liveCap.dataset.role = 'user'; liveCap.textContent = text; liveCap.classList.add('has', 'interim');
+        liveCap.classList.remove('thinking');
+        micCaption.textContent = 'Hearing you…';
+      }
+      function clearLive() {
+        if (liveEl) { liveEl.remove(); liveEl = null }
+        liveCap.classList.remove('interim');
+      }
+      /* Thinking: command bhejte hi turant dikhao ki jawab aa raha hai (teen dot + "Thinking...") */
+      function showTyping() {
+        transcriptEmpty.style.display = 'none';
+        const d = document.createElement('div');
+        d.className = 'msg nova typing';
+        d.setAttribute('aria-label', 'Nova is thinking');
+        d.innerHTML = '<i></i><i></i><i></i>';
+        transcript.appendChild(d);
+        transcript.scrollTop = transcript.scrollHeight;
+        liveCap.dataset.role = 'nova'; liveCap.textContent = 'Thinking'; liveCap.classList.add('has', 'thinking');
+        liveCap.classList.remove('interim');
+        return d;
+      }
+      function resetThinkingCap() {
+        if (liveCap.classList.contains('thinking')) { liveCap.textContent = ''; liveCap.classList.remove('has', 'in') }
+        liveCap.classList.remove('thinking');
+      }
+      function dropTyping(el) {
+        if (el) el.remove();
+        resetThinkingCap();
       }
       $('clear').addEventListener('click', () => {
         transcript.querySelectorAll('.msg').forEach(m => m.remove());
@@ -1411,14 +1471,16 @@ void main(){
       }
 
       let currentAudio = null;
+      let runId = 0, streamAbort = null, cmdTimer = null;   // runId: har jawab ka token; interrupt par badal jaata hai, purane callbacks chup ho jaate hain
       function speak(result, onDone) {
+        const myRun = ++runId;
         const text = typeof result === 'string' ? result : result.reply;
         const audioBase64 = typeof result === 'string' ? null : result.audio;
         const audioFormat = typeof result === 'string' ? 'mp3' : (result.audioFormat || 'mp3');
         setState('speaking');
         addMessage('nova', text);
         if (currentAudio) { currentAudio.pause(); currentAudio = null }
-        const done = () => { outAnalyser = null; setState('idle'); if (onDone) onDone() };
+        const done = () => { if (myRun !== runId) return; outAnalyser = null; setState('idle'); if (onDone) onDone() };
         if (audioBase64) {
           const mime = audioFormat === 'wav' ? 'audio/wav' : 'audio/mpeg';
           currentAudio = new Audio('data:' + mime + ';base64,' + audioBase64);
@@ -1445,28 +1507,39 @@ void main(){
       const STREAM_URL = 'http://127.0.0.1:5000/api/stream';
 
       async function streamCommand(raw, onDone, t0) {
+        const myRun = ++runId;
+        const abort = new AbortController(); streamAbort = abort;
+        const stale = () => myRun !== runId;
         setBackend('Contacting', 'wait');
         setState('thinking');
         if (currentAudio) { currentAudio.pause(); currentAudio = null }
 
         const queue = [];
         let playing = false, streamDone = false, finished = false, bubble = null, gotAudio = false;
+        let typingEl = showTyping();
 
         function finish() {
-          if (finished) return;
+          if (finished || stale()) return;
           finished = true;
+          dropTyping(typingEl); typingEl = null;
           outAnalyser = null;
           setState('idle');
           if (onDone) onDone();
         }
 
         function addText(text) {
-          if (!bubble) bubble = addMessage('nova', text);
+          if (!bubble && typingEl) {                       // typing dots hi jawab ka bubble ban jaate hain
+            bubble = typingEl; typingEl = null;
+            bubble.classList.remove('typing'); bubble.removeAttribute('aria-label'); bubble.textContent = text;
+            liveCap.classList.remove('thinking');
+            bumpCount(); setCap('nova', text, true);
+            transcript.scrollTop = transcript.scrollHeight;
+          } else if (!bubble) bubble = addMessage('nova', text);
           else { bubble.textContent += ' ' + text; transcript.scrollTop = transcript.scrollHeight; setCap('nova', bubble.textContent, false) }
         }
 
         function playNext() {
-          if (playing || finished) return;
+          if (playing || finished || stale()) return;
           const item = queue.shift();
           if (!item) {
             if (streamDone) finish();
@@ -1475,7 +1548,7 @@ void main(){
           }
           playing = true;
           setState('speaking');
-          const next = () => { outAnalyser = null; playing = false; playNext() };
+          const next = () => { if (stale()) return; outAnalyser = null; playing = false; playNext() };
           if (!item.audio_base64) { next(); return }
           const mime = item.audio_format === 'wav' ? 'audio/wav' : 'audio/mpeg';
           const a = new Audio('data:' + mime + ';base64,' + item.audio_base64);
@@ -1499,8 +1572,10 @@ void main(){
           const res = await fetch(STREAM_URL, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: raw })
+            body: JSON.stringify({ text: raw }),
+            signal: abort.signal
           });
+          if (stale()) return;
           if (res.status === 404) {            // purana backend (sirf /api/command) -> purana tareeka
             const r = await processCommand(raw);
             diagLatency.textContent = Math.round(performance.now() - t0) + ' ms';
@@ -1524,6 +1599,7 @@ void main(){
               if (!line) continue;
               let item;
               try { item = JSON.parse(line) } catch (e) { continue }
+              if (stale()) return;
               if (item.done) { streamDone = true; continue }
               if (item.text) addText(item.text);
               queue.push(item);
@@ -1531,12 +1607,36 @@ void main(){
             }
           }
         } catch (err) {
+          if (stale() || (err && err.name === 'AbortError')) { if (stale()) { dropTyping(typingEl); typingEl = null } return }      // user ne rok diya: koi error nahi
+          dropTyping(typingEl); typingEl = null;
           setBackend('Offline', 'bad');
           addText("I can't reach the AI backend right now. Make sure jervish.py is running with 'python jervish.py web'.");
         }
+        if (stale()) return;
         streamDone = true;
         playNext();
         if (!playing && !queue.length) finish();
+      }
+
+      /* STOP: Nova bol raha ho ya soch raha ho -> turant chup, mic wapas sunne ko taiyaar, user naya command de sakta hai.
+         Tareeke: Stop button, mic button, Esc key, ya awaaz se "stop / ruko / bas / chup / থামো" (sirf ye shabd: warna
+         Nova apni hi awaaz sun ke khud ko rok deta). */
+      const STOP_RX = /^(?:(?:hey\s+)?(?:nova|novo|noah|innova|no va)[\s,]+)?(?:stop(?:\s+(?:it|talking|please))?|cancel|quiet|silence|shut up|enough|wait|ruko|ruk jao|ruk ja|ruk|bas karo|bas|chup(?:\s+(?:ho jao|raho|karo))?|thamo|tham|thamun|band karo|থামো|থাম|থামুন|চুপ(?:\s*করো)?|বন্ধ করো|बस|रुको|रुक|चुप|बंद करो)[\s,.!?।]*$/i;
+      function isStopCmd(t) { return STOP_RX.test((t || '').trim()) }
+      function novaIsBusy() { return state === 'speaking' || state === 'thinking' }
+      function interruptNova() {
+        if (!novaIsBusy() && !streamAbort && !cmdTimer) return false;
+        runId++;                                              // purane saare callbacks ab chup
+        transcript.querySelectorAll('.msg.typing').forEach(n => n.remove()); resetThinkingCap(); clearLive();
+        clearTimeout(cmdTimer); cmdTimer = null;
+        if (streamAbort) { try { streamAbort.abort() } catch (e) { } streamAbort = null }
+        if (currentAudio) { try { currentAudio.pause() } catch (e) { } currentAudio = null }
+        outAnalyser = null;
+        setState('idle');
+        setBusy(false);
+        if (wakeMode) { awake = true; armSleepTimer() }
+        resumeListening();
+        return true;
       }
 
       /* One pipeline for voice, typed text and chips */
@@ -1554,38 +1654,62 @@ void main(){
         return t.match(WAKE_RX) || t.match(WAKE_NATIVE_RX) || null;
       }
 
-      /* Language: EN / বাংলা / हिन्दी. Mic ek samay par ek hi bhasha sunta hai (Chrome ki limit). */
-      const LANGS = {
-        en: { sr: 'en-US', label: 'EN' },
-        bn: { sr: 'bn-IN', label: 'বাংলা' },
-        hi: { sr: 'hi-IN', label: 'हिन्दी' }
-      };
-      const LANG_ORDER = ['en', 'bn', 'hi'];
+      /* Bhasha AUTOMATIC: user jis bhasha me bole, Nova usi me jawab deta hai (backend prompt). Yahan sirf wake/sleep ki
+         fixed line ke liye yaad rakhte hain ki aakhri jawab kis script me tha (Bengali / Hindi / English). */
       let curLang = 'en';
-      try { const s = localStorage.getItem('nova_lang'); if (LANGS[s]) curLang = s } catch (e) { }
-      const langBtn = $('lang-btn');
-      function phraseKey(k) { return curLang === 'en' ? k : k + '_' + curLang }
-      /* Voice se bhasha badalna: "switch to bengali", "বাংলায় কথা বলো", "bangla te kotha bolo", "hindi me baat karo", "speak english" */
-      function detectLangSwitch(t) {
-        t = (t || '').toLowerCase();
-        if (/(বাংলা|বাঙলা|bangla|bengali|bangali)/.test(t) && /(কথা|বল|switch|change|speak|talk|bolo|bol|koro|kotha|me|mein|te|ta|set|use|chalu|কর)/.test(t)) return 'bn';
-        if (/(हिंदी|हिन्दी|hindi)/.test(t) && /(बात|बोल|switch|change|speak|talk|baat|bolo|karo|me|mein|set|use|कर)/.test(t)) return 'hi';
-        if (/(ইংরেজি|ইংলিশ|अंग्रेज़ी|अंग्रेजी|english|angrezi|ingreji)/.test(t) && /(কথা|বল|बात|बोल|switch|change|speak|talk|baat|bolo|karo|kotha|me|mein|te|set|use|কর)/.test(t)) return 'en';
-        return null;
+      function scriptLang(t) {
+        if (/[\u0980-\u09FF]/.test(t)) return 'bn';
+        if (/[\u0900-\u097F]/.test(t)) return 'hi';
+        return /[A-Za-z]/.test(t) ? 'en' : curLang;
       }
-      function setLang(code, persist) {
-        if (!LANGS[code]) code = 'en';
-        curLang = code;
-        langBtn.textContent = LANGS[code].label;
-        langBtn.title = 'Speech language: ' + LANGS[code].label + ' (click to change)';
-        document.documentElement.lang = code;
-        if (persist !== false) { try { localStorage.setItem('nova_lang', code) } catch (e) { } }
-        if (recognizer) {
-          recognizer.lang = LANGS[code].sr;
-          if (recognizing) stopRecognizer();           // onend naye lang se dobara shuru karega
+      /* Mic ki bhasha AUTOMATIC: Chrome ek samay par ek hi bhasha sunta hai. Shuru me en-US (English/Hindi/Hinglish).
+         Jaise hi Bengali/Banglish pakadte hain ("kothay", "ache", bangla akshar) mic bn-IN par chala jaata hai (sahi sunne ke liye);
+         Roman me English/Hindi suna ya Nova so gaya to wapas en-US. */
+      const BANGLISH_RX = /(?:^|\s)(?:kothay|kothai|kothaye|kothakar|keno|kobe|kemon|kemone|koto|konta|acho|achho|achhe|ache|achi|tumi|apni|amar|tomar|apnar|bharoter|bharater|bolo|bolun|korte|korbe|koro|korun|hobe|holo|bhalo|valo|ekhane|ekta|jano|janen|dekhao|shono|shunun|nai|nei)(?=\s|$)/i;
+      function looksBengali(t) { return /[\u0980-\u09FF]/.test(t) || BANGLISH_RX.test((t || '').toLowerCase()) }
+      function setMicLang(l) {
+        if (!recognizer || recognizer.lang === l) return;
+        recognizer.lang = l;
+        if (recognizing) stopRecognizer();               // onend naye lang se dobara shuru karega (wake mode me)
+      }
+      /* AUTO bhasha, 3 tareeke:
+         1) Bengali akshar / Banglish shabd mile -> bn-IN.
+         2) Roman me English/Hindi lagatar 2 baar (bn-IN me) -> wapas en-US  (ek akela English shabd Bengali baat ke beech aa sakta hai).
+         3) Chrome ko apni sunai par bharosa kam ho (confidence < 0.6, 2+ shabd) -> mic ki bhasha ulti karo (en-US <-> bn-IN) aur
+            user se dobara bolne ko kaho. Galat bhasha me suna hua command chalane se behtar hai ki ek baar dohra lo. Max 2 koshish. */
+      let asciiStrikes = 0, langFlips = 0, flipTimer = null;
+      /* Mic hamesha en-US (English/Hinglish sabse sahi). Bengali mic-switching band: galat language par switch hone se English kharab hota tha.
+         Chalu karna ho to AUTO_BN_MIC = true. */
+      const AUTO_BN_MIC = false;
+      function adaptMicLang(said) {
+        if (!AUTO_BN_MIC) return;
+        if (looksBengali(said)) { setMicLang('bn-IN'); asciiStrikes = 0; return }
+        if (recognizer && recognizer.lang === 'bn-IN' && /^[\x00-\x7F]+$/.test(said || '')) {
+          if (++asciiStrikes >= 2) { setMicLang('en-US'); asciiStrikes = 0 }
+        } else asciiStrikes = 0;
+      }
+      function lowConfidenceRetry(said, conf) {
+        if (!AUTO_BN_MIC) return false;
+        if (!recognizer || !(wakeMode || convoActive)) return false;
+        if (looksBengali(said) || isStopCmd(said)) { langFlips = 0; return false }
+        const words = (said || '').trim().split(/\s+/).length;
+        if (typeof conf === 'number' && conf > 0 && conf < 0.6 && words >= 2 && langFlips < 2) {
+          langFlips++;
+          clearTimeout(flipTimer); flipTimer = setTimeout(() => { langFlips = 0 }, 15000);
+          const to = recognizer.lang === 'bn-IN' ? 'en-US' : 'bn-IN';
+          recognizer.lang = to;
+          chime(true);
+          micCaption.textContent = (to === 'bn-IN' ? 'বাংলায় শুনছি — আবার বলো…' : 'Listening in English — say it again…');
+          armSleepTimer();
+          if (recognizing) { try { recognizer.abort() } catch (e) { } }     // onend naye lang se dobara shuru karega
+          else setTimeout(startRecognizer, 250);
+          return true;
         }
-        fetchPhrase(phraseKey('wake')); fetchPhrase(phraseKey('sleep'));
+        if (conf >= 0.6) langFlips = 0;
+        return false;
       }
+      function phraseKey(k) { return curLang === 'en' ? k : k + '_' + curLang }
+
       let wakeTimer = null;
       const SLEEP_AFTER_MS = 120000;     // 2 minute kuch na bolo to so jao (pehle 30 second tha: bahut jaldi)
       const FOCUS_URL = STREAM_URL.replace('/stream', '/focus');
@@ -1598,10 +1722,7 @@ void main(){
         wake_bn: "হ্যাঁ, বলো, আমি শুনছি।",
         sleep_bn: "ঘুমাতে যাচ্ছি। জাগাতে নোভা বলো।",
         wake_hi: "हाँ, बोलिए, मैं सुन रहा हूँ।",
-        sleep_hi: "सोने जा रहा हूँ। जगाने के लिए नोवा बोलो।",
-        lang_en: "Okay, switching to English.",
-        lang_bn: "ঠিক আছে, এখন থেকে বাংলায় কথা বলব।",
-        lang_hi: "ठीक है, अब हिंदी में बात करूँगा।"
+        sleep_hi: "सोने जा रहा हूँ। जगाने के लिए नोवा बोलो।"
       };
       const phraseCache = {};
       function fetchPhrase(key) {
@@ -1613,7 +1734,7 @@ void main(){
         return phraseCache[key];
       }
       async function speakPhrase(key, onDone) {
-        if (!key.startsWith('lang_')) key = phraseKey(key);
+        key = phraseKey(key);
         const d = await Promise.race([fetchPhrase(key), new Promise(r => setTimeout(() => r(null), 2500))]);
         if (d) speak({ reply: PHRASES[key], audio: d.audio_base64, audioFormat: d.audio_format || 'wav' }, onDone);
         else { delete phraseCache[key]; speak(PHRASES[key], onDone) }      // awaaz na mile to bhi text + chime
@@ -1664,9 +1785,9 @@ void main(){
         if (recognizer && recognizing) { try { recognizer.stop() } catch (e) { } }
       }
       function startRecognizer() {
-        if (!recognizer || busy || recognizing) return;
+        if (!recognizer || recognizing || (busy && !(wakeMode && awake))) return;
         recognizer.continuous = wakeMode;
-        recognizer.interimResults = wakeMode && !awake;       // soye hue: bolte-bolte hi "Nova" pakdo, pause ka intezaar nahi
+        recognizer.interimResults = true;                      // soye hue: bolte-bolte "Nova" pakdo; jage hue: live dikhao ki kya sun raha hai
         try { recognizer.start() } catch (e) {
           clearTimeout(restartTimer);
           restartTimer = setTimeout(startRecognizer, 400);   // pichla session abhi band ho raha hai
@@ -1675,7 +1796,8 @@ void main(){
       function resumeListening() {
         setBusy(false);
         armSleepTimer();
-        if (wakeMode || convoActive) startRecognizer();
+        if (recognizing && wakeMode) { try { recognizer.abort() } catch (e) { } }    // bolte waqt jo (Nova ki apni awaaz) suna, wo fenk do; onend naya session shuru karega
+        else if (wakeMode || convoActive) startRecognizer();
         showCaption();
       }
       function goToSleep() {
@@ -1684,6 +1806,7 @@ void main(){
         awake = false; convoActive = false; setBusy(true);
         chime(false); showCaption();
         stopRecognizer();
+        if (recognizer) recognizer.lang = 'en-US';          // soye hue me "Nova" sabse sahi en-US me pakadta hai
         speakPhrase('sleep', () => { setState('idle'); resumeListening(); showCaption(); });
       }
       function wakeUp(restOfSentence, original) {
@@ -1692,8 +1815,9 @@ void main(){
         chime(true); showCaption();          // turant sanket: beep + button "awake"
         setState('listening');
         focusNova();
-        setBusy(true); stopRecognizer();
+        setBusy(true);
         if (restOfSentence) {
+          adaptMicLang(restOfSentence);
           runCommand(restOfSentence, true);
         } else {
           getCtx();
@@ -1711,7 +1835,7 @@ void main(){
         setState('thinking');
         diagLatency.textContent = '-';
         clearTimeout(sleepTimer);
-        if (wakeMode) { awake = true; setBusy(true); stopRecognizer() }   // Nova bolte waqt mic band: apni awaaz na sune
+        if (wakeMode) { awake = true; setBusy(true) }   // mic chalta rehta hai (sirf "stop" sunta hai); jawab ke baad resumeListening use refresh karta hai
 
         const m = said.match(/^(jarvis|jervish|nova|নোভা|नोवा)[,]?\s*(.*)$/i);
         let toProcess = said, justWake = false;
@@ -1720,20 +1844,17 @@ void main(){
           if (!rest) justWake = true; else toProcess = rest;
         }
         const after = (viaVoice || wakeMode) ? resumeListening : null;
-        const sw = justWake ? null : detectLangSwitch(toProcess);
 
-        setTimeout(() => {
-          if (sw) {
-            setLang(sw);
-            diagLatency.textContent = Math.round(performance.now() - t0) + ' ms';
-            speakPhrase('lang_' + sw, after);
-          } else if (justWake) {
+        clearTimeout(cmdTimer);
+        cmdTimer = setTimeout(() => {
+          cmdTimer = null;
+          if (justWake) {
             diagLatency.textContent = Math.round(performance.now() - t0) + ' ms';
             speakPhrase('wake', after);
           } else {
             streamCommand(toProcess, after, t0);
           }
-        }, 380);
+        }, 90);
       }
 
       /* Speech recognition */
@@ -1764,7 +1885,7 @@ void main(){
         recognizer.continuous = false;
         recognizer.interimResults = false;
         recognizer.maxAlternatives = 3;                       // Chrome ke 3 anuman: inme se kisi me bhi "Nova" ho to chalega
-        recognizer.lang = LANGS[curLang].sr;
+        recognizer.lang = 'en-US';     // Hindi/Bengali bhi Roman letters me sunta hai; backend unhe samajh ke sahi script me jawab deta hai
 
         recognizer.onstart = () => {
           recognizing = true;
@@ -1781,7 +1902,11 @@ void main(){
             const res = e.results[i];
             const alts = [];
             for (let j = 0; j < res.length; j++) alts.push(res[j].transcript.trim());
-            if (busy) continue;
+            if (busy) {
+              if (!(wakeMode && awake)) continue;
+              if (alts.some(isStopCmd)) { gotResult = true; quickRetries = 0; interruptNova(); return }
+              continue;                                          // bolte waqt baaki sab ignore (apni hi awaaz)
+            }
 
             if (wakeMode && !awake) {
               /* SOYE HUE: har anuman (interim bhi) me wake word dhoondo */
@@ -1801,11 +1926,13 @@ void main(){
               continue;
             }
 
-            if (!res.isFinal) continue;
+            if (!res.isFinal) { if (alts[0]) showLive(alts[0]); continue }       // abhi bol rahe ho: jo suna wo live dikhao
             const said = alts[0];
             if (!said) continue;
             gotResult = true; quickRetries = 0;
             convoActive = true;
+            if (lowConfidenceRetry(said, res[0].confidence)) return;
+            adaptMicLang(said);
             runCommand(said, true);
             return;
           }
@@ -1840,9 +1967,10 @@ void main(){
         };
         recognizer.onend = () => {
           recognizing = false;
+          clearLive();
           micBtn.classList.remove('active');
           micBtn.setAttribute('aria-label', 'Start listening');
-          if (wakeMode && !busy) {                    // Chrome continuous mode kuch der baad khud band kar deta hai
+          if (wakeMode && (!busy || awake)) {         // Chrome continuous mode kuch der baad khud band kar deta hai
             clearTimeout(restartTimer);
             restartTimer = setTimeout(startRecognizer, 80);       // beech ka gap chhota: warna "Nova" us gap me nikal jaata tha
           } else if (!wakeMode && !convoActive) {
@@ -1862,8 +1990,6 @@ void main(){
           }
         };
         wakeBtn.addEventListener('click', () => { getCtx(); setWakeMode(!wakeMode) });
-        langBtn.addEventListener('click', () => { getCtx(); setLang(LANG_ORDER[(LANG_ORDER.indexOf(curLang) + 1) % LANG_ORDER.length]) });
-        setLang(curLang, false);
         $('text-input').addEventListener('input', () => { if (wakeMode && awake && !busy) armSleepTimer() });   // type kar rahe ho to sone mat do
         /* Hey Nova default ON. Sirf tab OFF jab user ne khud button se band kiya ho (wo yaad rehta hai). */
         let wantWake = true;
@@ -1875,7 +2001,7 @@ void main(){
         document.addEventListener('keydown', unlockAudio, { once: true });
       } else {
         micCaption.textContent = 'Mic not supported here. Use Chrome or Edge, or type below.';
-        wakeBtn.style.display = 'none'; langBtn.style.display = 'none';
+        wakeBtn.style.display = 'none';
       }
 
       micBtn.addEventListener('click', () => {
@@ -1884,6 +2010,7 @@ void main(){
           return;
         }
         getCtx();
+        if (novaIsBusy() && interruptNova()) { if (!wakeMode) { convoActive = true; startRecognizer() } return }   // bolte/sochte waqt mic = rok do aur naya command suno
         if (wakeMode && !awake) {                        // soya hua hai -> mic button = haath se jaga do
           awake = true; setBusy(false); chime(true); convoActive = true;
           setState('listening'); armSleepTimer(); showCaption();
@@ -1904,15 +2031,18 @@ void main(){
         }
       });
 
+      $('stop-btn').addEventListener('click', () => { getCtx(); interruptNova() });
+      document.addEventListener('keydown', e => { if (e.key === 'Escape') interruptNova() });
+
       /* Watchdog: Hey Nova on hai par mic ruk gaya (window peeche gayi, Chrome ne session band kiya, busy atak gaya)
          to apne aap theek karo. Har 2 second. */
       setInterval(() => {
         if (!wakeMode || !SR) return;
         if (busy && state === 'idle' && Date.now() - busySince > 4000) setBusy(false);
-        if (!busy && !recognizing) startRecognizer();
+        if (!recognizing && (!busy || awake)) startRecognizer();
       }, 2000);
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && wakeMode && !busy && !recognizing) startRecognizer();
+        if (!document.hidden && wakeMode && (!busy || awake) && !recognizing) startRecognizer();
       });
 
       /* Typed input */

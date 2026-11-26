@@ -30,3 +30,16 @@ Thumbs.db
 
 stt_samples/
 stt_results.csv
+__pycache__/
+.pytest_cache/
+screenshots/
+*.onnx
+*.onnx.json
+.env
+
+__pycache__/
+.pytest_cache/
+screenshots/
+*.onnx
+*.onnx.json
+.env

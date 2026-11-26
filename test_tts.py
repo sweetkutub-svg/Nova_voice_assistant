@@ -195,23 +195,21 @@ def test_split_by_script_bn_separates_bengali_hindi_english():
     assert [l for l, _ in segs] == ["bn", "en", "bn", "hi"]
 
 
-def test_bengali_text_uses_edge_voices_per_language(monkeypatch):
-    calls = []
-    monkeypatch.setattr(tts, "_edge_tts_bytes", lambda t, v: (calls.append((t, v)), b"MP3")[1])
-    monkeypatch.setattr(tts, "_generate_piper_chunked", lambda t: pytest.fail("Bengali Piper se nahi bolna chahiye"))
-    data, fmt = tts._generate_audio("আমি Nova, তোমার সহকারী।")
-    assert fmt == "mp3" and data == b"MP3" * 3
-    assert calls[0][1] in tts.BN_VOICES and calls[1] == ("Nova,", tts.EN_EDGE_VOICE) and calls[2][1] in tts.BN_VOICES
+def test_bengali_uses_piper_bn_model_not_google(monkeypatch):
+    used = []
+    monkeypatch.setattr(tts.os.path, "exists", lambda m: True)
+    monkeypatch.setattr(tts, "_generate_piper_inprocess", lambda text, model: (used.append((text, model)), (_wav(50), "wav"))[1])
+    monkeypatch.setattr(tts, "_edge_tts_bytes", lambda t, v: pytest.fail("online voice nahi chahiye"))
+    monkeypatch.setattr(tts, "_generate_bengali_gtts", lambda t: pytest.fail("gTTS nahi chahiye"))
+    _, fmt = tts._generate_audio("আমি Nova, তোমার সহকারী।")
+    assert fmt == "wav"
+    assert used[0] == ("আমি", tts.PIPER_BN_MODEL) and used[1] == ("Nova,", tts.PIPER_EN_MODEL) and used[2][1] == tts.PIPER_BN_MODEL
 
 
-def test_bengali_falls_back_to_second_voice_then_gtts(monkeypatch):
-    def flaky(t, v):
-        if v == tts.BN_VOICES[0]:
-            raise RuntimeError("voice nahi mili")
-        return b"OK"
-    monkeypatch.setattr(tts, "_edge_tts_bytes", flaky)
+def test_bengali_online_only_if_piper_model_missing(monkeypatch):
+    monkeypatch.setattr(tts.os.path, "exists", lambda m: False)           # bn model file nahi
+    monkeypatch.setattr(tts, "_edge_tts_bytes", lambda t, v: b"OK")
     assert tts._generate_audio("আমি ভালো আছি")[0] == b"OK"
-
     monkeypatch.setattr(tts, "_edge_tts_bytes", lambda t, v: (_ for _ in ()).throw(RuntimeError("offline")))
     monkeypatch.setattr(tts, "_generate_bengali_gtts", lambda t: (b"G", "mp3"))
     assert tts._generate_audio("আমি ভালো আছি") == (b"G", "mp3")
@@ -221,6 +219,13 @@ def test_english_text_never_goes_to_bengali_path(monkeypatch):
     monkeypatch.setattr(tts, "_generate_bengali", lambda t: pytest.fail("galat path"))
     monkeypatch.setattr(tts, "_generate_piper_bytes", lambda p: (_wav(50), "wav"))
     assert tts._generate_audio("Hello there")[1] == "wav"
+
+
+def test_symbol_only_text_is_skipped_quietly(monkeypatch):
+    monkeypatch.setattr(tts, "_generate_piper_chunked", lambda t: pytest.fail("khali text par TTS nahi chalna chahiye"))
+    assert tts.get_audio_bytes("?! ...") == (None, None)
+    with pytest.raises(ValueError):
+        tts._generate_audio("😊 ... --")
 
 
 if __name__ == "__main__":

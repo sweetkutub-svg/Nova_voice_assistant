@@ -45,6 +45,7 @@ PLAYBACK_MAX_SECONDS = 60
 #    se override bhi kar sakte ho agar alag jagah rakhi hon.
 PIPER_EN_MODEL = os.environ.get("PIPER_EN_MODEL", "en_US-ryan-medium.onnx")
 PIPER_HI_MODEL = os.environ.get("PIPER_HI_MODEL", "hi_IN-rohan-medium.onnx")
+PIPER_BN_MODEL = os.environ.get("PIPER_BN_MODEL", "bn_BD-google-medium.onnx")     # Bengali (rhasspy/piper-voices: bn/bn_BD/google/medium)
 PIPER_AVAILABLE = shutil.which("piper") is not None
 
 # 🔹 Piper ko IN-PROCESS chalao: voice model ek baar memory me load hota hai
@@ -128,7 +129,7 @@ def _generate_piper_inprocess(text, model):
 
 def _warm_up_piper():
     """Background me dono voices load + ek chhota test — taaki pehle hi command pe delay na aaye."""
-    for model, sample in ((PIPER_EN_MODEL, "Ready."), (PIPER_HI_MODEL, "तैयार।")):
+    for model, sample in ((PIPER_EN_MODEL, "Ready."), (PIPER_HI_MODEL, "तैयार।"), (PIPER_BN_MODEL, "প্রস্তুত।")):
         try:
             if os.path.exists(model):
                 _generate_piper_inprocess(sample, model)
@@ -147,7 +148,12 @@ def _generate_piper_bytes(text):
     text ko corrupt kar deta hai — isliye PYTHONUTF8=1 env variable
     zaroori hai (verified fix).
     """
-    model = PIPER_HI_MODEL if _is_devanagari(text) else PIPER_EN_MODEL
+    if _is_bengali(text):
+        model = PIPER_BN_MODEL
+    elif _is_devanagari(text):
+        model = PIPER_HI_MODEL
+    else:
+        model = PIPER_EN_MODEL
 
     if not os.path.exists(model):
         raise RuntimeError(f"Piper voice model not found: {model}")
@@ -329,7 +335,9 @@ def _split_by_script(text):
     segments = []
     last = None
     for word in text.split():
-        if _is_devanagari(word):
+        if _is_bengali(word):
+            lang = "bn"
+        elif _is_devanagari(word):
             lang = "hi"
         elif re.search(r"[A-Za-z]", word):
             lang = "en"
@@ -457,7 +465,7 @@ def _generate_bengali_gtts(text):
 
 
 def _generate_bengali(text):
-    """Bengali chain: edge-tts -> gTTS(bn) (dono online; ye function exception uthata hai agar dono fail)."""
+    """Sirf FALLBACK (Piper Bengali model na mile to): edge-tts -> gTTS(bn), dono online."""
     try:
         return _executor.submit(_generate_bengali_edge, text).result(timeout=BN_TIMEOUT_SECONDS * 2)
     except Exception as e:
@@ -476,18 +484,20 @@ def _generate_audio(text):
     Returns: (audio_bytes, format) jahan format 'mp3' ya 'wav' hai.
     """
     text = _clean_text_for_speech(text)
+    if not re.search(r"\w", text):
+        raise ValueError(f"bolne layak text nahi hai: {text[:30]!r}")      # khali / sirf symbols: koi voice nahi chalani
 
-    if _is_bengali(text):
+    try:
+        return _generate_piper_chunked(text)            # English / Hindi / Bengali — teeno Piper (local)
+    except Exception as e:
+        print(f"TTS: Piper failed for {text[:40]!r} ({str(e).strip().splitlines()[-1] if str(e).strip() else e}), trying online provider...")
+
+    if _is_bengali(text):                               # Piper Bengali model missing: tabhi online (edge-tts / gTTS bn)
         try:
             return _generate_bengali(text)
         except Exception as e:
-            print(f"TTS: Bengali voices failed ({e}), offline voice se kaam chalate hain.")
+            print(f"TTS: Bengali online voices failed ({e}), offline voice se kaam chalate hain.")
             return _generate_offline_bytes(text)
-
-    try:
-        return _generate_piper_chunked(text)
-    except Exception as e:
-        print(f"TTS: Piper failed ({e}), trying online provider...")
 
     try:
         return _try_online_provider(text)
@@ -578,8 +588,11 @@ def synthesize_stream(sentences):
                 return
             try:
                 audio, fmt = _generate_audio(s)
+            except ValueError as e:                  # khali / sirf symbols wala tukda: chup-chaap chhod do
+                print(f"TTS skipped: {e}")
+                audio, fmt = None, None
             except Exception as e:
-                print(f"TTS Error (all fallbacks failed): {e}")
+                print(f"TTS Error (all fallbacks failed) for {s[:40]!r}: {e!r}")
                 audio, fmt = None, None
             audio_q.put((s, audio, fmt))
 
@@ -612,8 +625,11 @@ def get_audio_bytes(text):
     """
     try:
         return _generate_audio(text)
+    except ValueError as e:                                  # khali text: chup-chaap koi awaaz nahi
+        print(f"TTS skipped: {e}")
+        return None, None
     except Exception as e:
-        print(f"TTS Error (all fallbacks failed): {e}")
+        print(f"TTS Error (all fallbacks failed): {e!r}")
         return None, None
 
 

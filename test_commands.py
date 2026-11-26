@@ -578,7 +578,7 @@ def _fake_post(monkeypatch, content=None, exc=None, sent=None):
             raise exc
         return Resp()
 
-    monkeypatch.setattr(ir.requests, "post", post)
+    monkeypatch.setattr(ir, "_session", lambda: types.SimpleNamespace(post=post))      # router ab keep-alive session se bhejta hai
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     return ir
 
@@ -1044,6 +1044,12 @@ def test_close_this_window_closes_top_non_nova_window(closer):
 # "Kuch bhi bolo, kaam kare": casual Hinglish / galat suni hui baat -> sahi command (AI ke BINA, offline rules)
 # ============================================================
 OFFLINE_CASES = [
+ ("open my portfolio","open portfolio"),("open your developer portfolio","open portfolio"),
+ # casual bolchaal
+ ("bhai screen lok kar de","lock screen"),("screen band kar de","lock screen"),("mute kar de yaar","mute"),
+ ("bhai ye window band kar de","close window"),("bhai nova pe aa ja","go to nova"),("bhai kya kya kar sakta hai tu","help"),
+ ("select all kar de yaar","select all"),("enter daba de","press key"),("bhai tab kholo","new tab"),
+ ("bhai gaana chala de","play"),("kalank gaana chala de","play"),
  # Bengali (script) + Banglish
  ("দুর্গাপুরে আবহাওয়া কেমন","weather"),("কলকাতা আবহাওয়া","weather"),("পাইথন সার্চ করো","search"),
  ("ক্রিকেট সম্পর্কে লেখো","write note"),("কলঙ্ক বাজাও","play"),

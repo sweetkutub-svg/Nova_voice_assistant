@@ -781,6 +781,18 @@ def open_site(m):
     return f"Opening {site.capitalize()}."
 
 
+PORTFOLIO_URL = "https://www.codewithkutub.online"
+
+
+@command("open portfolio",
+         r"^\s*(?:open|show|go\s+to)\s+(?:my\s+|your\s+|the\s+)?(?:developer'?s?\s+|creator'?s?\s+|inventor'?s?\s+)?portfolio"
+         r"(?:\s+(?:website|site|link|page))?\s*[.!]?\s*$",
+         usage="open my portfolio  (opens codewithkutub.online)")
+def open_portfolio(m):
+    _open_url(PORTFOLIO_URL)
+    return "Opening the portfolio."
+
+
 @command("screenshot", r"^\s*(?:take|capture)\s+(?:a\s+)?(?:screenshot|screenshort)\b",
          needs_automation=True)
 def take_screenshot(m):

@@ -59,7 +59,13 @@ GATE_WORDS = {
 EXTRA_GATE_WORDS = set()      # commands.py yahan app/site ke naam daal deta hai
 CHAT_WORDS = {"what", "why", "how", "who", "when", "where", "which", "hello", "hi", "hey", "thanks", "thank", "bye",
               "tum", "aap", "kaise", "kaisa", "kaisi", "kya", "kaun", "kyun", "kyu", "explain", "tell", "joke",
-              "yes", "no", "good", "morning", "night", "sorry", "wow", "nice", "love", "hmm", "okay", "ok", "name"}
+              "yes", "no", "good", "morning", "night", "sorry", "wow", "nice", "love", "hmm", "okay", "ok", "name",
+              # Bengali / Banglish sawaal-shabd: inse shuru/bhari baat aksar sawaal hoti hai, command nahi
+              "kothay", "kothai", "kothaye", "kothakar", "keno", "kobe", "kemon", "kemone", "koto", "kon", "konta",
+              "ache", "achhe", "acho", "achi", "tumi", "ami", "apni", "amar", "tomar", "apnar", "bolo", "bolun", "bolte",
+              "bharoter", "bharat", "bharate", "ki", "ke", "kar", "hoy", "hobe", "holo", "kare", "kora", "jano", "janen",
+              "কোথায়", "কোথাও", "কেন", "কবে", "কেমন", "কত", "কোন", "কোনটা", "আছে", "আছো", "আছেন", "তুমি", "আমি",
+              "আপনি", "আমার", "তোমার", "কি", "কী", "কে", "কার", "হয়", "হবে", "ভারতের"}
 
 SYSTEM_TEMPLATE = """You turn a voice-assistant user's request into ONE command.
 The user speaks casually in English, Hindi or Hinglish, and speech recognition can mis-spell names.
@@ -69,6 +75,7 @@ Available commands (reply with EXACTLY one of these forms, filling the <placehol
 
 Rules:
 - Reply with the command text only: one line, no quotes, no explanation.
+- A question (Bengali/Banglish like "kothay ... ache", "keno", "ki", "কোথায়") is CHAT, NOT a search, unless the user explicitly says search/google/youtube.
 - Fix obvious spelling of names/topics (for example "sarukhan" -> "Shah Rukh Khan").
 - If the user is NOT asking the assistant to do one of these things (it is a question,
   a chat, or anything else), reply exactly: CHAT
@@ -269,8 +276,10 @@ def candidates(text, apps=(), sites=()):
             add("unmute")
         elif re.search(r"\b(?:mute|band|bandh|off|zero)\b", t):
             add("mute")
-    if re.fullmatch(r"(?:mute|unmute)(?: karo| kar do)?", t):
-        add(t.split()[0])
+    # "kar de / kar do / kardo / de na / yaar" jaise Hindi lagaav hata ke chhote commands pakdo
+    tt = re.sub(r"(?:\s+(?:kar\s*(?:de|do|dena|diya|na|dijiye)?|karo|kardo|kardena|de|do|dena|na|please|yaar|ji|zara|jara))+$", "", t).strip()
+    if re.fullmatch(r"(?:mute|unmute)", tt):
+        add(tt)
     if re.search(r"\b(?:kitne baje|koyta baje|koita baje|koto baje|time kya|samay kya|what time|time batao|time bata|time kitna|current time|time dikha)\b", t):
         add("what time is it")
     if re.search(r"\b(?:tarikh|tareekh|today s date|todays date|date batao|date kya|aaj ki date|kaun sa din|aaj kaun sa din)\b", t):
@@ -280,8 +289,10 @@ def candidates(text, apps=(), sites=()):
     elif re.search(r"\b(?:selfie|photo|picture|pic|tasveer)\b", t) and re.search(
             r"\b(?:le|lo|kheench\w*|khich\w*|click|take|capture|kar)\b", t):
         add("take a photo")
-    if re.search(r"\block\b", t) and re.search(r"\b(?:screen|computer|pc|laptop)\b", t):
+    if re.search(r"\b(?:lock|lok|lauk|laak|lak)\b", t) and re.search(r"\b(?:screen|computer|pc|laptop|system)\b", t):
         add("lock the screen")
+    elif re.search(r"\bscreen\b", t) and re.search(r"\b(?:band|bandh|off)\b", t) and not re.search(r"\b(?:tab|window|app)\b", t):
+        add("lock the screen")                 # "screen band kar de" = lock
     if re.search(r"\b(?:tab|tabs)\b", t):
         if re.search(rf"\b{_CLOSE_V}\b", t):
             add("close tab")
@@ -297,16 +308,38 @@ def candidates(text, apps=(), sites=()):
         add("maximize")
     if re.search(r"\bdesktop\b", t) and re.search(r"\b(?:dikha\w*|show|dikhao)\b", t):
         add("show desktop")
-    if re.fullmatch(r"(?:copy|paste|undo|select all)(?: karo| kar do| kar de)?", t):
-        add(t.split(" kar")[0])
-    if re.fullmatch(r"save(?: this| it| file)?(?: karo| kar do| kar de)?", t):
+    if re.fullmatch(r"(?:copy|paste|undo|select all)(?: this| that| it)?", tt):
+        add(tt.split(" this")[0].split(" that")[0].split(" it")[0])
+    if re.fullmatch(r"save(?: this| it| file)?", tt):
         add("save this")
+    if re.fullmatch(r"(?:kya|ye|yeh|is)? ?(?:window|app)?\s*(?:band|close)", tt) and re.search(r"\b(?:window|app)\b", t) and not any(a.lower() in t for a in known):
+        add("close this window")           # "ye window band kar de"
+    km = re.fullmatch(r"(enter|escape|esc|tab|space|backspace|delete|home|end|page up|page down)\s+(?:key\s+)?(?:daba\w*|press\s*(?:kar\w*)?|dab\w*)", tt) or \
+        re.fullmatch(r"(enter|escape|esc|tab|space|backspace|delete|home|end)", tt)
+    if km:
+        add("press " + km.group(1))
+    if re.search(r"\b(?:kya\s+kya|kya|what)\b.*\b(?:kar\s+sakt\w*|kar\s+paat\w*|can\s+you\s+do|kar\s+lete)\b", t) or re.fullmatch(r"(?:tum|tu|aap)\s+kya\s+kya\s+(?:kar\s+sakte|karte)\s+(?:ho|hai|hain)", t):
+        add("what can you do")
     if re.search(r"\b(?:sab|saari|saara|memory)\b.*\b(?:bhool|bhul|forget)\w*|\bforget\b", t):
         add("forget everything")
+    if re.search(r"\bnova\b", t) and re.search(r"\b(?:aa|aao|ja|jao|dikha\w*|show|wapas|vapas|back)\b", t) and not re.search(
+            r"\b(?:khol\w*|open|play|search|bajao|laga\w*|likh\w*|write|band|close)\b", t):
+        add("go to nova")                    # "bhai nova pe aa ja"
     if had_wake and re.search(r"\b(?:wapas|vapas|back|screen|window)\b", t) and re.search(
             r"\b(?:aao|aa|jao|ja|par|pe|show|dikha\w*)\b", t):
         add("go to nova")
     if re.fullmatch(r"(?:wapas|vapas) (?:aao|aa jao|jao)", t):
+        add("go to nova")
+
+    # chhote seedhe: "gaana chala de" / "tab kholo" / "nova ko kholo" ("open website gaana" na bane)
+    sm = re.fullmatch(rf"(?P<s>.+?)\s+{_MUSIC}\s+(?:chala\w*|laga\w*|baja\w*)", tt)
+    if sm and len(sm.group("s").split()) <= 4:
+        add("play " + sm.group("s"))          # "kalank gaana chala de" -> "play kalank"
+    if re.fullmatch(rf"{_MUSIC}\s+(?:chala\w*|laga\w*|baja\w*|chalu|play|shuru)", tt):
+        add("play")
+    if re.fullmatch(r"(?:naya\s+|nayi\s+|new\s+)?tabs?\s+(?:ko\s+)?(?:khol\w*|khul\w*|open|chalu)|(?:naya|nayi|new)\s+tabs?", tt):
+        add("new tab")
+    if re.fullmatch(r"nova(?: screen| window)?(?: ko)?\s+(?:khol\w*|dikha\w*|open|show)", tt):
         add("go to nova")
 
     # ---- music control ----
@@ -410,6 +443,21 @@ def _clean_reply(raw):
     return line
 
 
+_SESSION = None
+
+
+def _session():
+    """Keep-alive connection (client_deepseek ki wahi session): har router call me naya TLS handshake nahi."""
+    global _SESSION
+    if _SESSION is None:
+        try:
+            import client_deepseek
+            _SESSION = client_deepseek.SESSION
+        except Exception:
+            _SESSION = requests.Session()
+    return _SESSION
+
+
 def to_command(text, usages, timeout=ROUTER_TIMEOUT):
     """
     AI se poochta hai ki `text` kaunsa command hai. Command ka text return karta
@@ -420,7 +468,7 @@ def to_command(text, usages, timeout=ROUTER_TIMEOUT):
         return None
     system = SYSTEM_TEMPLATE.format(usages="\n".join(f"- {u}" for u in usages))
     try:
-        resp = requests.post(
+        resp = _session().post(
             ROUTER_URL,
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
             json={

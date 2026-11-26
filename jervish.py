@@ -1,5 +1,5 @@
 """
-jervish.py — Server (Flask/web mode) aur CLI voice-loop setup.
+jervish.py — Flask web server (Nova ka backend). Sirf web mode; CLI mode hata diya gaya hai.
 
 IMPORTANT: Isme koi command-logic NAHI hai. Har command "commands.py"
 file me hai. Naya command add karna ho to commands.py khologe,
@@ -7,23 +7,18 @@ jervish.py ko chhedne ki zaroorat nahi padegi.
 """
 
 import os
-import sys
 import json
 import base64
 import logging
 from pathlib import Path
 
-import speech_recognition as sr
-
-from client_elevenlabs import speak, get_audio_bytes, synthesize_stream
-from client_deepseek import reset_conversation
+from client_elevenlabs import get_audio_bytes, synthesize_stream
 
 # 👇👇👇 YAHI LINE HAI jisse jervish.py ko saari commands milti hain 👇👇👇
-# processCommand()  -> CLI (mic) mode ke commands
-# get_text_reply()  -> web mode (nova.html/buddy.html) ke commands
+# get_text_reply() / get_reply_stream()  -> web mode ke commands
 # Dono commands.py me define hain — wahi file kholna hai jab bhi koi
 # naya command add/edit karna ho.
-from commands import processCommand, get_text_reply, get_reply_stream, return_to_nova
+from commands import get_text_reply, get_reply_stream, return_to_nova
 
 # 🔹 Flask (web frontend, nova.html/buddy.html, isse baat karta hai)
 from flask import Flask, request, jsonify, Response, stream_with_context, send_from_directory
@@ -32,10 +27,9 @@ from flask_cors import CORS
 log = logging.getLogger("jervish")
 
 # ============================================================
-# CONFIG (naam, wake words, port) — ek jagah
+# CONFIG (naam, port) — ek jagah
 # ============================================================
 ASSISTANT_NAME = "Nova"
-WAKE_WORDS = ("nova", "jervish")      # inme se kuch bhi bolo to jaag jaata hai
 HOST = "127.0.0.1"
 PORT = 5000
 BASE_DIR = Path(__file__).resolve().parent
@@ -202,108 +196,6 @@ def api_health():
 
 
 # ============================================================
-# CLI MODE — mic se wake-word bol ke wake karo
-# ============================================================
-def run_voice_loop():
-    print(f"Initializing {ASSISTANT_NAME}.....")
-    speak(f"Hi, I'm {ASSISTANT_NAME}. How can I help you?")
-
-    recognizer = sr.Recognizer()
-    recognizer.pause_threshold = 1.5
-    recognizer.non_speaking_duration = 0.5
-
-    # IMPORTANT: dynamic_energy_threshold (default True) background noise
-    # ke hisaab se "kitni awaaz = bolna" wala level LIVE adjust karta
-    # rehta hai — agar recording ke beech me thodi bhi noise badhe, ye
-    # level bhi badha deta hai, aur phir tumhari normal awaaz bhi "chup"
-    # lagne lagti hai, isliye beech vaakya me hi kaat deta hai. Isse band
-    # karke sirf shuru me kiya gaya calibration hi fix rakhte hain.
-    recognizer.dynamic_energy_threshold = False
-
-    # Background noise (fan, room hum, etc.) ko ek baar calibrate kar lo
-    # taaki chhoti awaazein "kuch bola gaya" na samjhi jaayein.
-    with sr.Microphone() as source:
-        print("Calibrating for background noise, please stay quiet for a moment...")
-        recognizer.adjust_for_ambient_noise(source, duration=1.5)
-
-    # Wake-word mode: sirf "nova"/"jervish" sunta hai, chota timeout
-    # hai taaki CPU zyada busy na rahe jab tak koi bulaye nahi.
-    while True:
-        try:
-            print(f"Waiting for wake word ({' / '.join(WAKE_WORDS)})...")
-            with sr.Microphone() as source:
-                audio = recognizer.listen(source, timeout=4, phrase_time_limit=3)
-
-            word = recognizer.recognize_google(audio)
-            print(f"Heard: {word}")
-
-            if any(w in word.lower() for w in WAKE_WORDS):
-                speak("Yes? Go ahead, I'm listening.")
-                have_continuous_conversation(recognizer)
-
-        except sr.WaitTimeoutError:
-            pass  # koi awaaz nahi aayi, wapas wake-word sunna jari rakho
-        except sr.UnknownValueError:
-            pass  # awaaz aayi par samajh nahi aayi
-        except Exception as e:
-            print(f"Error: {str(e)}")
-
-
-def have_continuous_conversation(recognizer):
-    """
-    Wake word ke baad ye loop chalta hai — jab tak user bolta rahega,
-    ye sunta rahega aur reply deta rahega. Do tarike se ye sleep mode
-    me wapas jaata hai:
-      1. Pure silence (6 second tak kuch bolna shuru hi na ho), ya
-      2. Lagatar kai baar sirf background noise/mumble aaye jo samajh
-         na aaye (isse background noise hamesha awake nahi rakh sakta).
-    """
-    SILENCE_TIMEOUT = 6
-    MAX_CONSECUTIVE_UNKNOWN = 3  # itni baar "samajh nahi aaya" ke baad sula do
-
-    consecutive_unknown = 0
-
-    while True:
-        try:
-            print("Listening (conversation active)...")
-            with sr.Microphone() as source:
-                audio = recognizer.listen(source, timeout=SILENCE_TIMEOUT, phrase_time_limit=15)
-
-            command = recognizer.recognize_google(audio)
-            print(f"Command: {command}")
-            consecutive_unknown = 0  # asli command mila, counter reset
-            # 👇 Yahan commands.py se import ki hui processCommand() use ho rahi hai
-            processCommand(command)
-            # command process ho gaya, ab loop wapas top pe jaake agla
-            # command sunega — user ko dobara "nova" bolne ki zaroorat nahi
-
-        except sr.WaitTimeoutError:
-            # Silence detect hui — conversation khatam, wapas sleep mode.
-            print("Silence detected — going back to sleep. Say 'nova' to wake me again.")
-            speak("Going to sleep. Say nova to wake me again.")
-            reset_conversation()  # naya session — purani baatein bhula do
-            return
-
-        except sr.UnknownValueError:
-            # Kuch awaaz aayi (shayad background noise) par samajh nahi
-            # aayi. Agar ye baar baar ho raha hai (asli baat-cheet nahi
-            # ho rahi), to bhi sleep kar do — warna noise hamesha jagaye
-            # rakhega.
-            consecutive_unknown += 1
-            print(f"Didn't catch that ({consecutive_unknown}/{MAX_CONSECUTIVE_UNKNOWN})")
-            if consecutive_unknown >= MAX_CONSECUTIVE_UNKNOWN:
-                print("Too much background noise / no real speech — going back to sleep.")
-                speak("I'll go to sleep for now. Say nova to wake me again.")
-                reset_conversation()  # naya session — purani baatein bhula do
-                return
-            continue
-
-        except Exception as e:
-            print(f"Error: {str(e)}")
-            return
-
-
-# ============================================================
 # NOVA ko alag "app window" me kholna (Chrome/Edge --app mode)
 # Fayda: Nova ki apni window hoti hai, to command ke baad Windows us window ko
 # seedha front me la sakta hai. Normal browser tab me Windows sirf poori browser
@@ -342,15 +234,19 @@ def open_nova_window():
 
 
 if __name__ == "__main__":
-    # "python jervish.py web"  -> Flask server (frontend ke liye)
-    # "python jervish.py"      -> purana mic-wala CLI mode
-    if len(sys.argv) > 1 and sys.argv[1] == "web":
-        print(f"Starting {ASSISTANT_NAME} web backend...")
-        print(f"Browser me kholo:  http://{HOST}:{PORT}   (HTML file double-click mat karo)")
-        # debug=False: debug mode me Werkzeug debugger arbitrary code run kar sakta hai,
-        # aur reloader server ko do baar start kar deta hai.
-        import threading
-        threading.Timer(1.5, open_nova_window).start()     # server ready hone ke baad Nova window kholo
-        app.run(host=HOST, port=PORT, debug=False, threaded=True)
-    else:
-        run_voice_loop()
+    # "python jervish.py" -> Flask server + Nova window ("python jervish.py web" bhi chalta hai)
+    print(f"Starting {ASSISTANT_NAME} web backend...")
+    print(f"Browser me kholo:  http://{HOST}:{PORT}   (HTML file double-click mat karo)")
+    # debug=False: debug mode me Werkzeug debugger arbitrary code run kar sakta hai,
+    # aur reloader server ko do baar start kar deta hai.
+    import threading
+    threading.Timer(1.5, open_nova_window).start()     # server ready hone ke baad Nova window kholo
+
+    import client_deepseek, time as _time
+
+    def _keep_connection_warm():                       # OpenRouter se connection garam rakho: pehla jawab ~0.5s tez
+        while True:
+            client_deepseek.warm_up()
+            _time.sleep(40)
+    threading.Thread(target=_keep_connection_warm, daemon=True).start()
+    app.run(host=HOST, port=PORT, debug=False, threaded=True)

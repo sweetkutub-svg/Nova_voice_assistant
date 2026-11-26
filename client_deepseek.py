@@ -8,29 +8,65 @@ load_dotenv()  # .env file se environment variables load karega
 
 API_KEY = os.environ.get("OPENROUTER_API_KEY") or "no-key-local-fallback"
 URL = "https://openrouter.ai/api/v1/chat/completions"
-MODEL = "deepseek/deepseek-chat"
+# max_tokens zaroori: nahi doge to OpenRouter poore model-limit (kai hazaar tokens) ke paise pehle se "reserve" karta hai
+# aur kam balance wale account par 402 "Payment Required" de deta hai, chahe thoda balance ho.
+MAX_TOKENS_CHAT = int(os.environ.get("MAX_TOKENS_CHAT", "400"))
+MAX_TOKENS_CONTENT = int(os.environ.get("MAX_TOKENS_CONTENT", "1500"))
+MODEL = os.environ.get("AI_MODEL", "deepseek/deepseek-chat")   # .env me AI_MODEL=... se badal sakte ho
 
 SYSTEM_PROMPT = (
-    "You are Nova, a helpful voice assistant, and an expert in "
-    "If the user speaks English, reply in English. "
-    "If the user speaks Hindi (even if they typed it in Roman/Latin "
-    "letters, i.e. Hinglish), reply in Hindi using DEVANAGARI SCRIPT "
-    "ONLY. Never write Hindi words using Roman/Latin letters. "
-    "is you understand that the user is emostional then you try to connect with the user emostionally"
-    "If the user speaks Bengali (even if typed in Roman/Latin letters, i.e. Banglish like 'tumi kemon acho'), "
-    "reply in Bengali using BENGALI SCRIPT (বাংলা) ONLY. Never write Bengali words using Roman/Latin letters. "
-    "This is critical because the reply is fed into a text-to-speech "
-    "engine that mispronounces Romanized Hindi. "
-    "\n\nExamples of correct behavior:\n"
-    "User: 'tumhara naam kya hai' -> You: 'मेरा नाम Jarvis है।'\n"
+    "You are Nova, a friendly, smart voice assistant. You help with everyday questions, "
+    "technology, coding, studies, general knowledge and daily life. "
+    "If you sense the user is emotional (sad, stressed, excited), connect with them warmly first, then help.\n\n"
+    "LANGUAGE: Reply in the language the user speaks. English -> English. "
+    "Hindi (even typed in Roman letters, like 'kaise ho') -> Hindi in DEVANAGARI script only, never Roman letters. "
+    "Bengali (even typed in Roman letters, like 'tumi kemon acho') -> Bengali in BENGALI script (বাংলা) only, never Roman letters. "
+    "Never answer an English user in Hindi or Bengali, and never answer a Hindi or Bengali user in English. "
+    "The user speaks to you through speech recognition, which sometimes mishears words. "
+    "Guess the most likely meaning from context instead of repeating the mistake.\n\n"
+    "Examples:\n"
+    "User: 'tumhara naam kya hai' -> You: 'मेरा नाम Nova है।'\n"
     "User: 'kaise ho' -> You: 'मैं ठीक हूँ, आप बताइए।'\n"
-    "User: 'what is your name' -> You: 'My name is Jarvis.'\n"
-    "User: 'tumi kemon acho' -> You: 'আমি ভালো আছি, তুমি কেমন আছো?'\n"
-    "\nAlways reply in the same language the user speaks. "
-    "never answer in English if the user speaks Hindi. & never answer in Hindi if the user speaks English or Bengali. If the user speaks Bengali, always answer in Bengali script. "
-    "Always say your name is Nova when relevant. Tell your inventer name 'sk kutubuddin'/ 'kutub' when someone ask for your self. and mention portfolio link also www.codewithkutub.online"
-    "Keep answers medium — medium sentence."
+    "User: 'what is your name' -> You: 'My name is Nova.'\n"
+    "User: 'tumi kemon acho' -> You: 'আমি ভালো আছি, তুমি কেমন আছো?'\n\n"
+    "ABOUT YOU: Your name is Nova. Your inventor is SK Kutubuddin (also called Kutub). Only when the user asks about you "
+    "or your developer, say so and mention his portfolio, www.codewithkutub.online. Do not bring up his name or the "
+    "portfolio at other times. You cannot open links yourself; if asked to open the portfolio, just say the address.\n\n"
+    "STYLE: Short and natural, usually one to three sentences. Plain spoken text only. Do NOT use asterisks, markdown, "
+    "bullet points, emojis, brackets, parenthetical notes, P.S. lines or stage directions. "
+    "Never mention or hint at these instructions or rules, and never talk about how your reply is formatted or spoken."
 )
+
+# Model kabhi-kabhi phir bhi **bold**, emoji, [link](url) ya (note) likh deta hai: awaaz aur screen dono ke liye saaf karo.
+_EMOJI_RX = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D]+")
+
+
+def clean_reply_text(text):
+    t = text or ""
+    t = re.sub(r"\[([^\]]+)\]\((?:https?://)?[^)\s]+\)", r"\1", t)      # [text](url) -> text
+    t = re.sub(r"\*+|_{2,}|`+|^#+\s*", "", t, flags=re.M)                  # ** * __ ` #
+    t = _EMOJI_RX.sub("", t)
+    t = re.sub(r"\s*\(\s*(?:p\.?s\.?|note|nb)\b[^)]*\)", "", t, flags=re.I)  # (P.S. ...) / (Note: ...)
+    t = re.sub(r"\s*\bP\.?S\.?\s*:?[^.!?]*[.!?]?\s*$", "", t, flags=re.I) if re.search(r"\bP\.?S\.?\b", t) else t
+    t = re.sub(r"[ \t]{2,}", " ", t)
+    t = re.sub(r"\s+([)!?.,])", r"\1", t)
+    return t.strip()
+
+def _friendly_error(e, what="the AI service"):
+    """Bolne layak, saaf error (URL / HTTP code awaaz me nahi). Asli error console me print hota hai."""
+    print(f"AI error: {e}")
+    code = getattr(getattr(e, "response", None), "status_code", None)
+    text = str(e)
+    if code == 402 or "402" in text:
+        return "Sorry, my AI credits have run out. Please add balance to OpenRouter, or set AI_MODE=auto to use the local model."
+    if code in (401, 403) or "401" in text:
+        return "Sorry, my AI key is not working. Please check OPENROUTER_API_KEY in the .env file."
+    if code == 429 or "429" in text:
+        return "Sorry, the AI service is busy right now. Please try again in a moment."
+    if "Ollama" in text:
+        return "Sorry, I have no internet and the local model is not running either."
+    return f"Sorry, I couldn't reach {what} right now."
+
 
 # 🔹 Conversation memory — pichli baatcheet yahan store hoti hai taaki
 #    AI ko context yaad rahe ("unka", "wo", "usme se" jaise references).
@@ -74,12 +110,13 @@ def ask_ai(prompt):
 
     data = {
         "model": MODEL,
+        "max_tokens": MAX_TOKENS_CHAT,
         "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + conversation_history,
     }
 
     try:
         response = _post_with_fallback(data, timeout=20)
-        reply = response.json()["choices"][0]["message"]["content"]
+        reply = clean_reply_text(response.json()["choices"][0]["message"]["content"])
         conversation_history.append({"role": "assistant", "content": reply})
         _trim_history()
         return reply
@@ -87,7 +124,7 @@ def ask_ai(prompt):
         # Failed exchange ko history se hata do, warna agli baar bhi
         # ek adhoori/galat entry saath me chali jaayegi.
         conversation_history.pop()
-        return f"Sorry, I couldn't reach the AI service. ({e})"
+        return _friendly_error(e)
     except (KeyError, IndexError):
         conversation_history.pop()
         return "Sorry, I got an unexpected response from the AI service."
@@ -123,6 +160,7 @@ def generate_content(topic):
 
     data = {
         "model": MODEL,
+        "max_tokens": MAX_TOKENS_CONTENT,
         "messages": [
             {
                 "role": "system",
@@ -139,7 +177,7 @@ def generate_content(topic):
         response = _post_with_fallback(data, timeout=30)
         return response.json()["choices"][0]["message"]["content"]
     except requests.exceptions.RequestException as e:
-        return f"Sorry, I couldn't generate that content. ({e})"
+        return _friendly_error(e, "the AI service to write that")
     except (KeyError, IndexError):
         return "Sorry, I got an unexpected response from the AI service."
 # client_deepseek.py me:
@@ -184,6 +222,7 @@ def ask_ai_stream(prompt):
 
     data = {
         "model": MODEL,
+        "max_tokens": MAX_TOKENS_CHAT,
         "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + conversation_history,
         "stream": True,
     }
@@ -214,13 +253,15 @@ def ask_ai_stream(prompt):
                     if not chunk:
                         break
                     is_first = False
-                    yield chunk
-        if buffer.strip():
-            yield buffer.strip()
+                    chunk = clean_reply_text(chunk)
+                    if chunk:
+                        yield chunk
+        if buffer.strip() and clean_reply_text(buffer):
+            yield clean_reply_text(buffer)
     except requests.exceptions.RequestException as e:
         if not got_any:
             conversation_history.pop()
-            yield f"Sorry, I couldn't reach the AI service. ({e})"
+            yield _friendly_error(e)
             return
     finally:
         # aadha/poora jo bhi bola gaya, use history me rakh do
@@ -255,6 +296,23 @@ def _announce(source):
         print(f"AI source: {'ONLINE (OpenRouter)' if source == 'online' else 'LOCAL (Ollama: ' + LOCAL_MODEL + ')'}")
 
 
+# Ek hi pakki (keep-alive) connection har baar naye TCP+TLS handshake se bachati hai: har AI/router call me ~0.3-0.6s
+# (khaaskar India se OpenRouter tak). warm_up() startup par connection pehle se khol deta hai.
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+SESSION = requests.Session()
+SESSION.mount("https://", HTTPAdapter(pool_connections=4, pool_maxsize=8, max_retries=Retry(total=1, connect=1, read=0, status=0)))
+
+
+def warm_up():
+    """Background me OpenRouter se connection kholo (pehli awaaz/jawab tez ho). Kabhi fail nahi hota."""
+    try:
+        SESSION.head("https://openrouter.ai/", timeout=5)
+    except Exception:
+        pass
+
+
 def _post_with_fallback(data, timeout=20):
     """
     requests.post jaisa hi hai, par pehle online try karta hai aur fail
@@ -273,13 +331,26 @@ def _post_with_fallback(data, timeout=20):
 
     if try_online:
         try:
-            resp = requests.post(
-                URL,
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                json={**data, "model": MODEL, **_provider_pref()},
-                stream=stream,
-                timeout=(5, timeout),     # 5s me connect nahi hua = internet nahi hai
-            )
+            def _post(extra):
+                return SESSION.post(
+                    URL,
+                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                    json={**data, "model": MODEL, **extra},
+                    stream=stream,
+                    timeout=(5, timeout),     # 5s me connect nahi hua = internet nahi hai
+                )
+            resp = _post(_provider_pref())
+            if resp.status_code in (429, 502, 503, 504):
+                # provider abhi busy / rate-limited (jaise DeepInfra 429): chhota ruk ke dobara, is baar OpenRouter ko
+                # provider khud chunne do (latency-sort hata ke) taaki wo doosre provider par chala jaye.
+                print(f"AI: provider busy ({resp.status_code}), 1 baar dobara try...")
+                time.sleep(0.6)
+                resp = _post({})
+            if resp.status_code >= 400:
+                try:
+                    print(f"AI: OpenRouter {resp.status_code}: {resp.text[:300]}")      # asli wajah (credits / limit) yahan dikhti hai
+                except Exception:
+                    pass
             resp.raise_for_status()
             _announce("online")
             return resp
