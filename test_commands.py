@@ -982,6 +982,26 @@ def test_close_site_closes_only_that_tab_never_whole_browser(ctl):
     assert "couldn't find an open YouTube" in ctl.run("close youtube")
 
 
+def test_youtube_search_and_play_nth_video(ctl):
+    seen = []
+    ctl.c._youtube_first_video = lambda q, n=1: (seen.append((q, n)) or "abcdefghijk")
+    opened = []
+    ctl.c._open_url = lambda u, *a, **k: opened.append(u)
+    for phrase, q, n in [
+        ("open youtube and search lofi song and play the 4th video", "lofi song", 4),
+        ("youtube pe lofi song search kar and 4th video play kar", "lofi song", 4),
+        ("play the third video of arijit singh on youtube", "arijit singh", 3),
+    ]:
+        seen.clear(); opened.clear()
+        r = ctl.run(phrase)
+        assert seen == [(q, n)], (phrase, seen)
+        assert opened == ["https://www.youtube.com/watch?v=abcdefghijk"] and f"number {n}" in r
+    ctl.c._youtube_first_video = lambda q, n=1: None                   # parse fail -> search page, jhooth nahi
+    opened.clear()
+    assert "couldn't pick" in ctl.run("open youtube and search lofi and play 2nd video")
+    assert "results?search_query=lofi" in opened[0]
+
+
 def test_open_several_sites_at_once(ctl):
     opened = []
     ctl.c.webbrowser.open = lambda u, *a, **k: opened.append(u)

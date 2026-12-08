@@ -777,6 +777,43 @@ def open_camera(m):
     return capture_photo()
 
 
+# ---------- Multi-step: "open youtube, search lofi song and play the 4th video" ----------
+_ORD_WORDS = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7,
+              "eighth": 8, "ninth": 9, "tenth": 10, "pehla": 1, "pahla": 1, "dusra": 2, "doosra": 2,
+              "teesra": 3, "tisra": 3, "chautha": 4, "chota": 4, "panchwa": 5, "panchva": 5, "chhatha": 6}
+_ORD_RX = r"(?:\d{1,2}(?:st|nd|rd|th)|" + "|".join(_ORD_WORDS) + r")"
+_ORD_PHRASE = (r"(?:the\s+)?(?P<n>" + _ORD_RX + r")\s*(?:number\s+)?(?:wala\s+)?"
+               r"(?:video|result|song|gaana|gana|link)")
+
+
+def _ordinal_value(tok):
+    tok = tok.lower()
+    return _ORD_WORDS.get(tok) or int(re.match(r"\d+", tok).group())
+
+
+@command("youtube play nth",
+         r"^(?=.*\byoutube\b)(?=.*\b(?:play|chala\w*|baja\w*)\b).*?\b" + _ORD_PHRASE + r".*$",
+         usage="open youtube and search <query> and play the 4th video")
+def youtube_play_nth(m):
+    text = m.string.lower()
+    n = _ordinal_value(m.group("n"))
+    if not 1 <= n <= 20:
+        return "I can pick from the first twenty videos only."
+    q = re.sub(_ORD_PHRASE, " ", text)
+    q = re.sub(r"\b(?:open|youtube|search|for|on|in|par|pe|me|ko|and|aur|then|phir|play|chala\w*|baja\w*|"
+               r"kar|karo|kardo|do|de|please|nova|the|of|it|video|result)\b", " ", q)
+    q = re.sub(r"[^\w\s]", " ", q, flags=re.UNICODE)
+    q = " ".join(q.split())
+    if not q:
+        return "What should I search on YouTube?"
+    vid = _youtube_first_video(q, n)
+    if vid:
+        _open_url(f"https://www.youtube.com/watch?v={vid}")
+        return f"Playing video number {n} for {q} on YouTube."
+    _open_url(f"https://www.youtube.com/results?search_query={quote_plus(q)}")
+    return f"I couldn't pick video number {n}, so I'm showing the {q} results on YouTube."
+
+
 _SITE_ALT = "|".join(SITES)
 
 
@@ -921,13 +958,18 @@ _BROWSER_HEADERS = {
 }
 
 
-def _youtube_first_video(query):
-    """YouTube search page se pehle video ka ID nikalta hai (nahi mila ya error to None)."""
+def _youtube_first_video(query, n=1):
+    """YouTube search page se n-th video ka ID nikalta hai (nahi mila ya error to None).
+    Sirf asli video results ginta hai (videoRenderer): ads / shorts / playlists nahi."""
     try:
         r = requests.get("https://www.youtube.com/results", params={"search_query": query},
                          headers=_BROWSER_HEADERS, timeout=5)
-        m = re.search(r'"videoId":"([A-Za-z0-9_-]{11})"', r.text)
-        return m.group(1) if m else None
+        ids = []
+        for vid in re.findall(r'"videoRenderer":\{"videoId":"([A-Za-z0-9_-]{11})"', r.text) or \
+                   re.findall(r'"videoId":"([A-Za-z0-9_-]{11})"', r.text):
+            if vid not in ids:
+                ids.append(vid)
+        return ids[n - 1] if len(ids) >= n else None
     except requests.exceptions.RequestException:
         return None
 
