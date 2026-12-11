@@ -830,6 +830,30 @@
     .live-cap.interim { opacity: .75; font-style: italic }
     .live-cap.thinking::after { content: ''; display: inline-block; width: 1.2em; text-align: left; animation: dots 1.2s steps(4) infinite }
     @keyframes dots { 0% { content: '' } 25% { content: '.' } 50% { content: '..' } 75% { content: '...' } }
+    /* Result status: kaam ho gaya (ok) ya nahi ho paya (warn) */
+    .msg.nova.ok::before { content: '\2713'; display: inline-block; margin-right: 8px; font-weight: 800; color: #4ade80 }
+    .msg.nova.warn::before { content: '!'; display: inline-grid; place-items: center; width: 17px; height: 17px; margin-right: 8px; border-radius: 50%; font-size: 11px; font-weight: 800; background: var(--danger-2); color: #1a0f05; vertical-align: 1px }
+    .msg.nova.ok { border-color: rgba(74, 222, 128, .35) }
+    .msg.nova.warn { border-color: rgba(255, 154, 92, .5) }
+    /* Latency pill ka rang */
+    .pill.p-latency[data-speed="fast"] b { color: #4ade80 }
+    .pill.p-latency[data-speed="mid"] b { color: #fbbf24 }
+    .pill.p-latency[data-speed="slow"] b { color: var(--danger) }
+    /* "What can I say?" panel */
+    .banner { display: none; align-items: center; gap: 10px; margin: 10px 0 0; padding: 10px 14px; border-radius: 14px; font-size: 13px; line-height: 1.45; border: 1px solid rgba(255, 154, 92, .55); background: rgba(255, 154, 92, .12); color: var(--text) }
+    .banner.show { display: flex }
+    .banner b { color: var(--danger-2) }
+    .banner button { margin-left: auto; flex: none }
+    .help-ov { position: fixed; inset: 0; z-index: 60; display: none; place-items: center; padding: 16px; background: rgba(0, 0, 0, .55); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px) }
+    .help-ov.open { display: grid }
+    .help { width: min(720px, 100%); max-height: min(80vh, 640px); overflow: auto; background: var(--ink); color: var(--text); border: 1px solid var(--line-hi); border-radius: 22px; padding: 22px 22px 18px; box-shadow: var(--card-shadow); animation: pop .3s cubic-bezier(.2, 1, .3, 1) }
+    .help-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px }
+    .help-head h2 { font-family: var(--serif); font-weight: 400; font-size: 28px; letter-spacing: -.02em }
+    .help p.sub { color: var(--muted); font-size: 13px; margin-bottom: 14px }
+    .help-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px }
+    .help-cat h3 { font-size: 11px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); margin: 6px 0 8px; font-weight: 700 }
+    .help-item { display: block; width: 100%; text-align: left; font: inherit; font-size: 13.5px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; margin-bottom: 7px; cursor: pointer; transition: border-color .2s, background .2s }
+    .help-item:hover, .help-item:focus-visible { border-color: var(--accent); background: var(--accent-soft); outline: none }
     @media (prefers-reduced-motion: reduce) { .msg.typing i, .msg.live::after, .live-cap.thinking::after { animation: none } }
 
     body,
@@ -935,6 +959,14 @@
   <div class="vignette"></div>
   <div class="grain"></div>
 
+  <div class="help-ov" id="help-ov" role="dialog" aria-modal="true" aria-label="What can I say?">
+    <div class="help">
+      <div class="help-head"><h2>What can I say?</h2><button class="clear" id="help-close" type="button">Close</button></div>
+      <p class="sub">Tap a line to run it. Lines ending with "…" get filled in the box so you can finish them.</p>
+      <div class="help-grid" id="help-grid"></div>
+    </div>
+  </div>
+
   <div class="app" id="app">
     <header class="top">
       <div class="brand"><b>Nova</b><small>Voice assistant</small></div>
@@ -955,6 +987,13 @@
           </svg>
           <span class="badge" id="chat-badge">0</span>
         </button>
+        <button class="icon-btn" id="help-btn" type="button" aria-label="What can I say?" title="What can I say?">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+            stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M9.5 9.2a2.6 2.6 0 0 1 5 .9c0 1.7-2.5 2.2-2.5 3.8M12 17.2h.01" />
+          </svg>
+        </button>
         <button class="icon-btn" id="theme-btn" type="button" aria-label="Switch to light theme" title="Switch theme">
           <svg class="i-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
             stroke-linecap="round" stroke-linejoin="round">
@@ -969,6 +1008,7 @@
         </button>
       </div>
     </header>
+    <div class="banner" id="banner" role="alert"><span id="banner-msg"></span><button class="clear" id="banner-retry" type="button">Retry</button></div>
 
     <div class="main">
       <section class="stage" aria-label="Nova">
@@ -994,16 +1034,16 @@
               <rect x="3" y="5" width="18" height="14" rx="4" />
               <path d="M10 9l5 3-5 3z" />
             </svg>Open YouTube</button>
-          <button class="chip" data-cmd="open google"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+          <button class="chip" data-cmd="open my portfolio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
               stroke-width="2" stroke-linecap="round">
               <circle cx="12" cy="12" r="9" />
               <path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18" />
-            </svg>Open Google</button>
-          <button class="chip" data-cmd="open linkedin"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            </svg>Open my portfolio</button>
+          <button class="chip" data-cmd="look at my screen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
               stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="3" width="18" height="18" rx="4" />
-              <path d="M8 11v5M8 8v.01M12 16v-5M12 13a2.5 2.5 0 0 1 5 0v3" />
-            </svg>Open LinkedIn</button>
+              <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>Look at my screen</button>
           <button class="chip" data-fill="search for "><svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
               stroke-width="2" stroke-linecap="round">
               <circle cx="11" cy="11" r="7" />
@@ -1058,7 +1098,7 @@
       <div class="chat-wrap">
         <aside class="chat" aria-label="Conversation">
           <div class="chat-head">
-            <h2>Conversation</h2><button class="clear" id="clear">Clear</button>
+            <h2>Conversation</h2><span><button class="clear" id="export" type="button" title="Download this chat as a text file">Export</button><button class="clear" id="clear">Clear</button></span>
           </div>
           <div class="log" id="transcript" aria-live="polite">
             <div class="empty" id="transcript-empty"><strong>Nothing here yet</strong>Say a command or type one below.
@@ -1137,6 +1177,21 @@
       function setBackend(text, kind) {
         diagBackend.textContent = text;
         ledBackend.className = 'led ' + kind;
+        if (text === 'Offline') showBanner('backend', "<b>Backend offline.</b> Terminal me <code>python jervish.py</code> chalao (ya use restart karo), phir Retry dabao.");
+        else if (text === 'No API key') showBanner('backend', "<b>API key nahi mili.</b> <code>.env</code> me <code>OPENROUTER_API_KEY</code> daalo aur backend restart karo.");
+        else if (kind === 'ok') hideBanner('backend');
+      }
+      /* Banner: ek line me saaf batao kya dikkat hai aur kya karna hai */
+      const bannerEl = () => document.getElementById('banner');
+      const bannerWhy = new Set();
+      function showBanner(why, html) {
+        bannerWhy.add(why);
+        const b = bannerEl(); if (!b) return;
+        b.querySelector('#banner-msg').innerHTML = html; b.classList.add('show');
+      }
+      function hideBanner(why) {
+        bannerWhy.delete(why);
+        const b = bannerEl(); if (b && !bannerWhy.size) b.classList.remove('show');
       }
 
       /* Audio levels: mic while listening, playback while speaking */
@@ -1371,12 +1426,54 @@ void main(){
         liveCap.classList.add('has');
         if (animate) { liveCap.classList.remove('in'); void liveCap.offsetWidth; liveCap.classList.add('in') }
       }
+      /* Result status: reply ka pehla shabd dekhke ok (kaam hua) ya warn (nahi hua) */
+      const WARN_RX = /(couldn'?t|could not|can'?t|cannot|sorry|not found|unable|failed|didn'?t|no such|isn'?t|I don'?t have|something went wrong|backend)/i;
+      const OK_RX = /^(opening|opened|closing|closed|playing|searching|switching|typing|typed|pressed|pressing|scrolling|scrolled|muted|unmuted|paused|resumed|locking|done|launching|taking|going|okay|ok)\b/i;
+      function markStatus(el, text) {
+        if (!el) return;
+        const t = (text || el.textContent || '').trim();
+        el.classList.remove('ok', 'warn');
+        if (WARN_RX.test(t.slice(0, 160))) el.classList.add('warn');
+        else if (OK_RX.test(t)) el.classList.add('ok');
+      }
+      /* Latency pill: green < 2s, yellow < 4s, red uske upar */
+      function setLatency(ms) {
+        diagLatency.textContent = ms + ' ms';
+        const p = diagLatency.parentElement;
+        if (p) p.dataset.speed = ms < 2000 ? 'fast' : ms < 4000 ? 'mid' : 'slow';
+      }
+      /* Steps ke hints: jawab aane tak "Opening YouTube -> Searching -> Picking the video" jaisa chalta rehta hai */
+      function stepHints(raw) {
+        const t = (raw || '').toLowerCase(), out = [];
+        const site = t.match(/\b(youtube|facebook|instagram|google|linkedin|github|gmail|twitter|portfolio)\b/);
+        const app = t.match(/\b(?:open|launch|start|switch to|go to)\s+(?:the\s+)?([a-z][a-z ]{1,18}?)(?:\s+(?:and|aur|then)\b|$)/);
+        if (/\b(?:screen|dekh|error|summar)/.test(t)) return ['Looking at your screen', 'Reading what is on it', 'Putting an answer together'];
+        if (/\bclose|\bband\b|quit/.test(t)) return ['Finding the window', 'Closing it'];
+        if (/\bopen\b/.test(t) && site) out.push('Opening ' + site[1][0].toUpperCase() + site[1].slice(1));
+        else if (app && /\bopen|launch|switch|go to/.test(t)) out.push('Opening ' + app[1]);
+        if (/\bsearch|find\b/.test(t)) out.push('Searching');
+        if (/\b(?:\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|pehla|dusra|teesra|chautha)\b.*\b(?:video|result|song)/.test(t)) out.push('Picking the video');
+        if (/\bplay|chala|baja/.test(t)) out.push('Starting playback');
+        return out.length > 1 ? out : [];
+      }
+      let hintTimer = null;
+      function stopHints() { if (hintTimer) { clearInterval(hintTimer); hintTimer = null } }
+      function startHints(raw, active) {
+        stopHints();
+        const steps = stepHints(raw);
+        if (!steps.length) return;
+        let i = 0;
+        const show = () => { if (!active()) { stopHints(); return } liveCap.textContent = steps[Math.min(i++, steps.length - 1)] };
+        show(); hintTimer = setInterval(show, 1300);
+      }
+
       function addMessage(role, text) {
         if (role === 'user') clearLive();
         transcriptEmpty.style.display = 'none';
         const d = document.createElement('div');
         d.className = 'msg ' + (role === 'user' ? 'user' : 'nova');
         d.textContent = text;
+        if (role !== 'user') markStatus(d, text);
         if (typeof scriptLang === 'function' && role !== 'user') { const l = scriptLang(text); if (l !== curLang) { curLang = l; if (typeof fetchPhrase === 'function') { fetchPhrase(phraseKey('wake')); fetchPhrase(phraseKey('sleep')) } } }
         transcript.appendChild(d);
         transcript.scrollTop = transcript.scrollHeight;
@@ -1424,9 +1521,19 @@ void main(){
         liveCap.classList.remove('thinking');
       }
       function dropTyping(el) {
+        stopHints();
         if (el) el.remove();
         resetThinkingCap();
       }
+      $('export').addEventListener('click', () => {
+        const rows = [...transcript.querySelectorAll('.msg:not(.typing):not(.live)')];
+        if (!rows.length) return;
+        const text = rows.map(m => (m.classList.contains('user') ? 'You:  ' : 'Nova: ') + m.textContent.trim()).join('\n\n');
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob(['Nova conversation - ' + new Date().toLocaleString() + '\n\n' + text + '\n'], { type: 'text/plain' }));
+        a.download = 'nova-chat-' + new Date().toISOString().slice(0, 16).replace(/[T:]/g, '-') + '.txt';
+        document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      });
       $('clear').addEventListener('click', () => {
         transcript.querySelectorAll('.msg').forEach(m => m.remove());
         transcriptEmpty.style.display = '';
@@ -1438,9 +1545,14 @@ void main(){
       const BACKEND_URL = 'http://127.0.0.1:5000/api/command';
       const HEALTH_URL = 'http://127.0.0.1:5000/api/health';
 
-      fetch(HEALTH_URL).then(r => r.json()).then(d => {
-        d.openrouter_key_loaded ? setBackend('Connected', 'ok') : setBackend('No API key', 'bad');
-      }).catch(() => setBackend('Offline', 'bad'));
+      function checkHealth() {
+        return fetch(HEALTH_URL).then(r => r.json()).then(d => {
+          d.openrouter_key_loaded ? setBackend('Connected', 'ok') : setBackend('No API key', 'bad');
+        }).catch(() => setBackend('Offline', 'bad'));
+      }
+      checkHealth();
+      setInterval(() => { if (bannerWhy.has('backend')) checkHealth() }, 8000);      // backend chalte hi banner khud hat jaata hai
+      $('banner-retry').addEventListener('click', () => { checkHealth(); if (bannerWhy.has('mic')) location.reload() });
 
       async function processCommand(raw) {
         setBackend('Contacting', 'wait');
@@ -1516,7 +1628,9 @@ void main(){
 
         const queue = [];
         let playing = false, streamDone = false, finished = false, bubble = null, gotAudio = false;
+        lastNovaText = '';
         let typingEl = showTyping();
+        startHints(raw, () => !!typingEl && !stale());
 
         function finish() {
           if (finished || stale()) return;
@@ -1530,12 +1644,13 @@ void main(){
         function addText(text) {
           if (!bubble && typingEl) {                       // typing dots hi jawab ka bubble ban jaate hain
             bubble = typingEl; typingEl = null;
-            bubble.classList.remove('typing'); bubble.removeAttribute('aria-label'); bubble.textContent = text;
+            stopHints();
+            bubble.classList.remove('typing'); bubble.removeAttribute('aria-label'); bubble.textContent = text; markStatus(bubble, text);
             liveCap.classList.remove('thinking');
-            bumpCount(); setCap('nova', text, true);
+            bumpCount(); setCap('nova', text, true); lastNovaText = text;
             transcript.scrollTop = transcript.scrollHeight;
-          } else if (!bubble) bubble = addMessage('nova', text);
-          else { bubble.textContent += ' ' + text; transcript.scrollTop = transcript.scrollHeight; setCap('nova', bubble.textContent, false) }
+          } else if (!bubble) { bubble = addMessage('nova', text); lastNovaText = text }
+          else { bubble.textContent += ' ' + text; lastNovaText = bubble.textContent; transcript.scrollTop = transcript.scrollHeight; setCap('nova', bubble.textContent, false) }
         }
 
         function playNext() {
@@ -1562,7 +1677,7 @@ void main(){
             src.connect(outAnalyser);
             outAnalyser.connect(ac.destination);
           } catch (e) { outAnalyser = null }
-          if (!gotAudio) { gotAudio = true; diagLatency.textContent = Math.round(performance.now() - t0) + ' ms' }
+          if (!gotAudio) { gotAudio = true; setLatency(Math.round(performance.now() - t0)) }
           a.onended = next;
           a.onerror = next;
           a.play().catch(next);
@@ -1578,7 +1693,7 @@ void main(){
           if (stale()) return;
           if (res.status === 404) {            // purana backend (sirf /api/command) -> purana tareeka
             const r = await processCommand(raw);
-            diagLatency.textContent = Math.round(performance.now() - t0) + ' ms';
+            setLatency(Math.round(performance.now() - t0));
             speak(r, onDone);
             return;
           }
@@ -1621,10 +1736,24 @@ void main(){
       /* STOP: Nova bol raha ho ya soch raha ho -> turant chup, mic wapas sunne ko taiyaar, user naya command de sakta hai.
          Tareeke: Stop button, mic button, Esc key, ya awaaz se "stop / ruko / bas / chup / থামো" (sirf ye shabd: warna
          Nova apni hi awaaz sun ke khud ko rok deta). */
+      /* BARGE-IN: Nova bol raha ho (ya soch raha ho) aur user bolna shuru kare -> Nova turant chup, user ki baat sunta hai.
+         Sirf "Hey Nova" mode me (mic tab bhi sunta rehta hai). Nova ki apni awaaz (echo) ko pehchanne ke liye:
+         jo suna wo agar Nova ke abhi ke jawab ke shabdon se milta hai to echo maano, warna user. Band karna ho: BARGE_IN = false */
+      const BARGE_IN = true;
+      let lastNovaText = '';
+      const _wordsOf = t => (t || '').toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(w => w.length > 1);
+      function isUserBargeIn(heard) {
+        const hw = _wordsOf(heard);
+        if (!hw.length) return false;
+        const nova = new Set(_wordsOf(lastNovaText));
+        const fresh = hw.filter(w => !nova.has(w));
+        const need = scriptLang(lastNovaText) === 'en' ? 2 : 3;     // Hindi/Bengali jawab me mic (en-US) echo ko kachra sunta hai: zyada saboot chahiye
+        return fresh.length >= need && fresh.length / hw.length >= .6;
+      }
       const STOP_RX = /^(?:(?:hey\s+)?(?:nova|novo|noah|innova|no va)[\s,]+)?(?:stop(?:\s+(?:it|talking|please))?|cancel|quiet|silence|shut up|enough|wait|ruko|ruk jao|ruk ja|ruk|bas karo|bas|chup(?:\s+(?:ho jao|raho|karo))?|thamo|tham|thamun|band karo|থামো|থাম|থামুন|চুপ(?:\s*করো)?|বন্ধ করো|बस|रुको|रुक|चुप|बंद करो)[\s,.!?।]*$/i;
       function isStopCmd(t) { return STOP_RX.test((t || '').trim()) }
       function novaIsBusy() { return state === 'speaking' || state === 'thinking' }
-      function interruptNova() {
+      function interruptNova(opts) {
         if (!novaIsBusy() && !streamAbort && !cmdTimer) return false;
         runId++;                                              // purane saare callbacks ab chup
         transcript.querySelectorAll('.msg.typing').forEach(n => n.remove()); resetThinkingCap(); clearLive();
@@ -1635,7 +1764,8 @@ void main(){
         setState('idle');
         setBusy(false);
         if (wakeMode) { awake = true; armSleepTimer() }
-        resumeListening();
+        if (opts && opts.keepMic) { setBusy(false); showCaption() }   // barge-in: mic chalta rahe, user ke shuruaati shabd na kho jaayein
+        else resumeListening();
         return true;
       }
 
@@ -1833,7 +1963,7 @@ void main(){
         const t0 = performance.now();
         addMessage('user', said);
         setState('thinking');
-        diagLatency.textContent = '-';
+        diagLatency.textContent = '-'; if (diagLatency.parentElement) delete diagLatency.parentElement.dataset.speed;
         clearTimeout(sleepTimer);
         if (wakeMode) { awake = true; setBusy(true) }   // mic chalta rehta hai (sirf "stop" sunta hai); jawab ke baad resumeListening use refresh karta hai
 
@@ -1849,7 +1979,7 @@ void main(){
         cmdTimer = setTimeout(() => {
           cmdTimer = null;
           if (justWake) {
-            diagLatency.textContent = Math.round(performance.now() - t0) + ' ms';
+            setLatency(Math.round(performance.now() - t0));
             speakPhrase('wake', after);
           } else {
             streamCommand(toProcess, after, t0);
@@ -1896,6 +2026,7 @@ void main(){
           else { setState('listening'); showCaption() }
           setTimeout(startMic, 600);       // orb ka level-meter: recognizer ke saath mic ek saath na uthe (kuch Chrome me session abort hota hai)
         };
+        recognizer.onstart = ((prev) => function () { hideBanner('mic'); if (prev) return prev.apply(this, arguments) })(recognizer.onstart);
         recognizer.onspeechstart = () => { if (wakeMode && awake && !busy) armSleepTimer() };   // bol rahe ho to sone mat do
         recognizer.onresult = e => {
           for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -1905,7 +2036,9 @@ void main(){
             if (busy) {
               if (!(wakeMode && awake)) continue;
               if (alts.some(isStopCmd)) { gotResult = true; quickRetries = 0; interruptNova(); return }
-              continue;                                          // bolte waqt baaki sab ignore (apni hi awaaz)
+              if (BARGE_IN && novaIsBusy() && alts[0] && isUserBargeIn(alts[0])) {
+                interruptNova({ keepMic: true });                // user bolne laga: Nova chup, ye result aage normal chalega
+              } else continue;                                   // baaki sab ignore (apni hi awaaz)
             }
 
             if (wakeMode && !awake) {
@@ -1947,6 +2080,7 @@ void main(){
             /* Sach me block hai ya bas chhoti dikkat (window peeche gayi)? Permission check karke hi band karo. */
             const giveUp = () => {
               micCaption.textContent = 'Mic blocked: click the lock icon near the address bar, allow Microphone';
+              showBanner('mic', "<b>Mic band hai.</b> Address bar ke lock icon pe click karo, Microphone ko Allow karo, phir page reload karo.");
               addMessage('nova', 'Microphone permission is blocked. Allow the mic for this page and try again.');
               if (wakeMode) setWakeMode(false);
               convoActive = false; setState('idle');
@@ -2064,6 +2198,39 @@ void main(){
           textInput.focus();
         }
       });
+
+      /* What can I say? */
+      const HELP = [
+        ['Browser', [['open youtube and facebook and instagram'], ['open youtube and search lofi song and play the 4th video'], ['close youtube'], ['close this window'], ['search for …', 1]]],
+        ['Apps', [['open vs code'], ['switch to chrome'], ['open calculator'], ['close notepad'], ['go to nova screen']]],
+        ['Music & YouTube', [['play despacito on youtube'], ['play …', 1], ['pause music'], ['next song'], ['mute']]],
+        ['Screen & keyboard', [['look at my screen'], ['what is on my screen'], ['scroll down'], ['type …', 1], ['press enter']]],
+        ['Quick info', [['what time is it'], ['what is today\'s date'], ['weather in …', 1], ['open my portfolio'], ['what can you do']]],
+        ['Control', [['stop  (or press Esc)', 0, 'stop'], ['lock the screen']]]
+      ];
+      const helpOv = $('help-ov'), helpGrid = $('help-grid');
+      HELP.forEach(([cat, items]) => {
+        const box = document.createElement('div'); box.className = 'help-cat';
+        const h = document.createElement('h3'); h.textContent = cat; box.appendChild(h);
+        items.forEach(([label, fill, cmd]) => {
+          const b = document.createElement('button'); b.type = 'button'; b.className = 'help-item';
+          b.textContent = '\u201C' + label + '\u201D';
+          b.dataset.cmd = cmd || label; if (fill) b.dataset.fill = '1';
+          box.appendChild(b);
+        });
+        helpGrid.appendChild(box);
+      });
+      function setHelp(open) { helpOv.classList.toggle('open', open); if (open) { const f = helpGrid.querySelector('.help-item'); if (f) f.focus() } else $('help-btn').focus() }
+      $('help-btn').addEventListener('click', () => setHelp(true));
+      $('help-close').addEventListener('click', () => setHelp(false));
+      helpOv.addEventListener('click', e => {
+        if (e.target === helpOv) { setHelp(false); return }
+        const b = e.target.closest('.help-item'); if (!b) return;
+        setHelp(false);
+        if (b.dataset.fill) { textInput.value = b.dataset.cmd.replace('…', '').trimStart(); textInput.focus() }
+        else runCommand(b.dataset.cmd, false);
+      });
+      document.addEventListener('keydown', e => { if (e.key === 'Escape' && helpOv.classList.contains('open')) setHelp(false) });
 
       /* Background video: retry muted playback once */
       const video = $('video-bg');
